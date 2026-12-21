@@ -1,0 +1,18 @@
+{
+  "repository": "SimoneMugnai/AskRepo",
+  "commit": "af1bd11154dbfc44339752dfbbd7e246fae82e05",
+  "questions": [
+    {"id": "q01", "category": "lookup", "question": "Where is GitHubClient defined?", "decision": "answer", "facts": ["GitHubClient is defined in backend/github/client.py."], "sources": ["backend/github/client.py"]},
+    {"id": "q02", "category": "lookup", "question": "Which file defines GitHubFile?", "decision": "answer", "facts": ["GitHubFile is a dataclass in backend/github/models.py."], "sources": ["backend/github/models.py"]},
+    {"id": "q03", "category": "behavior", "question": "How does the client avoid returning directories as files?", "decision": "answer", "facts": ["The tree is filtered to entries with type blob."], "sources": ["backend/github/client.py"]},
+    {"id": "q04", "category": "behavior", "question": "What happens when the GitHub request fails?", "decision": "answer", "facts": ["HTTP errors are wrapped in GitHubClientError."], "sources": ["backend/github/client.py", "backend/github/exceptions.py"]},
+    {"id": "q05", "category": "behavior", "question": "Does closing a GitHubClient close a caller-provided HTTP client?", "decision": "answer", "facts": ["The underlying client is closed only when GitHubClient owns it."], "sources": ["backend/github/client.py"]},
+    {"id": "q06", "category": "configuration", "question": "How can authenticated GitHub requests be enabled?", "decision": "answer", "facts": ["Pass a token or set GITHUB_TOKEN; the client uses a Bearer authorization header."], "sources": ["backend/github/client.py"]},
+    {"id": "q07", "category": "configuration", "question": "What Python version does the project require?", "decision": "answer", "facts": ["pyproject.toml requires Python >=3.13 and .python-version specifies 3.13."], "sources": ["pyproject.toml", ".python-version"]},
+    {"id": "q08", "category": "cross-file", "question": "What metadata does list_files return and where is its structure defined?", "decision": "answer", "facts": ["The client returns GitHubFile objects with path, sha, size and url, defined in models.py."], "sources": ["backend/github/client.py", "backend/github/models.py"]},
+    {"id": "q09", "category": "cross-file", "question": "How does the CLI choose the GitHub revision and pass it to the API?", "decision": "answer", "facts": ["The CLI accepts --ref with default HEAD and passes it to list_files, which uses it in the Git trees endpoint."], "sources": ["main.py", "backend/github/client.py"]},
+    {"id": "q10", "category": "behavior", "question": "What does the existing GitHub client test check?", "decision": "answer", "facts": ["A mocked tree with a directory and blob returns only the file with the expected path and SHA."], "sources": ["tests/test_github_client.py"]},
+    {"id": "q11", "category": "unanswerable", "question": "Which embedding model does AskRepo use for semantic search?", "decision": "abstain", "facts": ["The committed code does not implement embeddings or semantic search."], "sources": []},
+    {"id": "q12", "category": "unanswerable", "question": "What is the production deployment URL for AskRepo?", "decision": "abstain", "facts": ["No production deployment URL is established in this snapshot."], "sources": []}
+  ]
+}

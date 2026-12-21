@@ -9,5 +9,17 @@ class GitHubFile:
 
     path: str
     sha: str
-    size: int
+    size: int | None
     url: str
+    mode: str = "100644"
+
+
+@dataclass(frozen=True, slots=True)
+class GitHubSnapshot:
+    """A complete, path-ordered listing resolved from one requested ref."""
+
+    owner: str
+    repository: str
+    ref: str
+    commit_sha: str
+    files: tuple[GitHubFile, ...]
