@@ -58,8 +58,42 @@ Markdown chunks use ATX headings, and other supported text uses bounded line
 ranges. Run the search command against the same snapshot to compare queries
 without fetching the repository again.
 
-These same chunks are the planned input to the embedding step. Keep snapshot
-JSON under `data/raw/` since it contains repository contents.
+Keep snapshot JSON under `data/raw/` since it contains repository contents.
+
+## Compare keyword and semantic search
+
+Start Ollama locally with the Nomic embedding model. The default search stays
+on BM25 and has no model dependency. Dense and hybrid modes send the same
+source excerpts and their file paths and symbols to a loopback embedding
+endpoint. They reuse the document vectors while the search index is open.
+Dense search uses exact cosine similarity. Hybrid search combines the dense
+and BM25 rankings with reciprocal rank fusion.
+
+```sh
+ollama pull nomic-embed-text
+uv run python -m backend.retrieval data/raw/snapshot.json "What does list_files return?" --mode hybrid
+```
+
+The comparison verifies that the snapshot and fixture refer to the same
+repository and commit. The bundled fixture uses the following snapshot:
+
+```sh
+uv run python main.py SimoneMugnai AskRepo --ref af1bd11154dbfc44339752dfbbd7e246fae82e05 --ingest > data/raw/askrepo-eval.json
+uv run python -m backend.evaluate_retrieval data/raw/askrepo-eval.json
+```
+
+The evaluator reports evidence coverage at ten chunks per query by default.
+An answerable question counts as a hit if an expected path appears. Cross-file
+questions require every listed path. The report includes ranked citations for
+abstention fixtures and excludes them from coverage totals, since this stage
+measures retrieval. Warm timings include query embedding for dense and hybrid
+search. Keep saved reports under the ignored `data/evaluations/` directory.
+
+A local llama.cpp server also works. Serve the Nomic v1.5 GGUF with embeddings
+and mean pooling, using `--alias nomic-embed-text` and `--host 127.0.0.1`.
+Pass its root URL with `--embedding-url`, for example
+`--embedding-url http://127.0.0.1:8080`.
+[Nomic v1.5 GGUF](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF)
 
 ## Tests and CI
 

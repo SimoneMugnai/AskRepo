@@ -68,6 +68,37 @@ def test_file_and_unicode_symbol_queries_return_source_text():
     assert retrieval.search_sources([source], "straße", limit=1)[0].symbol == "straße"
 
 
+def test_bm25_dense_and_hybrid_rank_the_same_chunks():
+    lexical = _source("client.py", "def list_files():\n    return []\n", "python")
+    semantic = _source("models.py", "class GitHubFile:\n    path: str\n", "python")
+    unrelated = _source("README.md", "A separate topic.\n", "markdown")
+
+    class FakeEmbedder:
+        documents = None
+
+        def embed_documents(self, documents):
+            assert self.documents is None
+            self.documents = documents
+            return [(0.6, 0.8), (1.0, 0.0), (0.0, 1.0)]
+
+        def embed_query(self, text):
+            assert text == "list_files"
+            return (1.0, 0.0)
+
+    embedder = FakeEmbedder()
+    with retrieval.SearchIndex([lexical, semantic, unrelated], embedder=embedder) as index:
+        rankings = {
+            mode: [chunk.source.path for chunk in index.search("list_files", mode=mode)]
+            for mode in retrieval.SEARCH_MODES
+        }
+    assert rankings == {
+        "bm25": ["client.py"],
+        "dense": ["models.py", "client.py", "README.md"],
+        "hybrid": ["client.py", "models.py", "README.md"],
+    }
+    assert embedder.documents[0] == f"client.py\nlist_files\n{lexical.content}"
+
+
 @pytest.mark.parametrize(
     ("snapshot_sha", "source_ref", "message"),
     [
