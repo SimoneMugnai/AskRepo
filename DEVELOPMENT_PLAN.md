@@ -29,12 +29,11 @@ Each item below is a suggested small PR, which can contain one or a few focused 
 
 ## Phase 2: First working RAG slice
 
-5. **Simple parsing** — Extract readable text from Markdown, Python and configuration files; preserve file paths and useful section or line information. Handle invalid or unsupported files explicitly.
-6. **Simple chunks** — Split text into manageable pieces with source metadata. Keep the splitting settings configurable and check that chunks can be traced back to a file.
-7. **Local storage and embeddings** — Document how to run Ollama and Qdrant locally; embed chunks and store them with source metadata. Choose one embedding model and record its name and settings.
-8. **Search** — Embed a question and retrieve relevant chunks, initially using dense search. Add a command that prints the matching paths and text so retrieval can be inspected independently.
-9. **Answer with sources** — Send retrieved context and the question to Ollama. Return an answer with repository and file references; say when the available context is insufficient. Treat repository text as untrusted data, not instructions.
-10. **Minimal chat** — Expose the same answer service through a small FastAPI endpoint, then add a simple Streamlit chat in a separate PR. Show sources and clear errors. At this milestone, a user can index one public repository and ask a question about it.
+5. **Citable chunks** — Split pinned Python, Markdown, and configuration text into bounded excerpts with original line ranges. Fall back to line-based chunking if Python parsing fails.
+6. **Keyword baseline** — Rank chunks with SQLite FTS5 BM25 from a saved ingestion artifact. Inspect the matching excerpts and line citations through the CLI.
+7. **Answer with sources** — Send retrieved context and the question to Ollama. Return an answer with repository and file references, or abstain if the retrieved evidence is insufficient. Treat repository content as untrusted data.
+8. **Dense and hybrid search** — Embed the same chunks and questions with one local model. Compare exact cosine search and rank fusion against BM25 using the same fixture questions. Consider a vector service only when corpus size or latency calls for one.
+9. **Minimal chat** — Expose the answer service through a small FastAPI endpoint and Streamlit chat if browser chat is in scope after the retrieval and answer checks.
 
 ## Phase 3: Measure and improve
 
@@ -43,7 +42,7 @@ Each item below is a suggested small PR, which can contain one or a few focused 
 13. **Better parsing** — In separate PRs, split Markdown by headings and extract Python functions, classes, imports and docstrings using AST. Add YAML/config handling where it improves the examples.
 14. **Multiple repositories** — Index more than one repository, add repository filtering and test both scoped and cross-repository questions. Preserve the revision in citations so links remain stable.
 15. **Incremental updates** — Compare file SHA or content hashes, update changed files and remove deleted files and stale chunks. Ensure interrupted indexing can be rerun safely.
-16. **Hybrid search** — Add keyword search alongside dense search, then combine rankings with RRF in a separate PR. Compare against the baseline with the same evaluation questions.
+16. **Retrieval experiments** — Continue comparing the Phase 2 retrieval methods as the evaluation set grows.
 17. **Parent and child chunks** — Store small searchable chunks and their larger parent context, expand and deduplicate retrieved parents. Measure whether this improves answers enough to justify the extra store.
 18. **Conversation and routing** — Add session history and follow-up question rewriting; separately add repository routing if explicit selection is insufficient. Check that a question does not accidentally search the wrong repository.
 19. **Optional enhancements** — Evaluate file/repository summary cards, reranking, streaming responses, Ragas metrics and a separate model judge in individual PRs. Keep only improvements supported by the evaluation results and available hardware.

@@ -40,6 +40,27 @@ in the environment for a higher rate limit or to read repositories the
 token can access. The CLI sends it in the GitHub authorization header and
 does not include it in errors or output.
 
+## Search a snapshot locally
+
+Create the ignored `data/raw/` directory if needed, then save an ingestion
+result and pass it to the keyword-search CLI:
+
+```sh
+uv run python main.py OWNER REPOSITORY --ref main --ingest > data/raw/snapshot.json
+uv run python -m backend.retrieval data/raw/snapshot.json "GitHubClient" --limit 5
+```
+
+Search uses SQLite FTS5 and ranks excerpts with BM25. It builds a temporary
+in-memory index of source excerpts, file paths, and symbols. Results include
+original text and GitHub links to the exact commit and line ranges. Python
+chunks follow top-level function and class boundaries when the source parses.
+Markdown chunks use ATX headings, and other supported text uses bounded line
+ranges. Run the search command against the same snapshot to compare queries
+without fetching the repository again.
+
+These same chunks are the planned input to the embedding step. Keep snapshot
+JSON under `data/raw/` since it contains repository contents.
+
 ## Tests and CI
 
 GitHub Actions runs these same commands on pushes and pull requests. Tests
