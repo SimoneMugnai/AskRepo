@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run Phase 1 tests
+        run: >-
+          uv run --locked python -m pytest
+          tests/test_github_client.py tests/test_github_filters.py
+          tests/test_ingestion.py tests/test_evaluation_fixtures.py
+      - name: Run full test suite
+        run: uv run --locked python -m pytest

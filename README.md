@@ -1,2 +1,66 @@
 # AskRepo
 Rag to chat with my Repos
+
+## Ingest a GitHub snapshot
+
+AskRepo uses Python 3.13 and uv. Install the locked dependencies, then list
+files or download source records:
+
+```sh
+uv sync --locked
+uv run python main.py OWNER REPOSITORY --ref main
+uv run python main.py OWNER REPOSITORY --ref main --ingestion-only
+uv run python main.py OWNER REPOSITORY --ref main --ingest
+```
+
+`--ref` accepts a branch, tag, or commit SHA and defaults to `HEAD`.
+`--ingestion-only` previews selection from file metadata. `--ingest` emits a
+JSON object with the requested ref and resolved snapshot under `snapshot`,
+path-ordered text records under `sources`, and excluded paths and reasons
+under `skipped`. To repeat an ingestion after a branch or tag moves, pass the
+reported commit SHA as `--ref`. Source records preserve original UTF-8 text,
+downloaded byte count, LF-based line count, and commit-pinned GitHub URLs.
+
+The initial corpus includes Markdown, Python, YAML, `.python-version`,
+`pyproject.toml`, Dockerfiles, and requirements text files. First-party
+tests are included because they document expected behavior and boundary
+cases. Environment, dependency, cache, and build directories are excluded.
+Git submodules are outside the snapshot and symbolic links are skipped.
+
+Files exceeding 1,000,000 bytes are skipped. The client applies the same
+limit while reading each blob, even if the listing reports a smaller size
+or no size. Unsupported file types, binary control bytes, and invalid UTF-8
+have distinct skip reasons. A truncated or malformed tree, failed API
+request, or blob digest mismatch exits with an error and emits no snapshot
+JSON. Repo contents are held in memory for this phase, so start with a
+small repository.
+
+Public repositories can be read anonymously. Optionally set `GITHUB_TOKEN`
+in the environment for a higher rate limit or to read repositories the
+token can access. The CLI sends it in the GitHub authorization header and
+does not include it in errors or output.
+
+## Tests and CI
+
+GitHub Actions runs these same commands on pushes and pull requests. Tests
+mock GitHub responses and need no credentials or model services.
+
+```sh
+uv sync --locked
+uv run --locked python -m pytest tests/test_github_client.py tests/test_github_filters.py tests/test_ingestion.py tests/test_evaluation_fixtures.py
+uv run --locked python -m pytest
+```
+
+## Evaluation fixtures
+
+`data/evaluation/askrepo.json` contains 12 manually reviewed questions about
+the AskRepo repository at the commit recorded in the fixture. Each entry
+has an ID, category, question, expected decision (`answer` or `abstain`),
+expected facts, and acceptable repo-relative source paths. Answerable
+cross-file questions list the files needed to support the expected facts.
+Abstention cases describe the evidence gap and use an empty source list.
+
+To extend the set, add questions with unique IDs and review the facts and
+paths against the pinned commit. When evaluating a new revision, pin a new
+snapshot and recheck its questions and sources. The fixture test validates
+the structure and checks that cited paths are eligible for ingestion.
