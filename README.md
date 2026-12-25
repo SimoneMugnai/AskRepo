@@ -95,6 +95,31 @@ Pass its root URL with `--embedding-url`, for example
 `--embedding-url http://127.0.0.1:8080`.
 [Nomic v1.5 GGUF](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF)
 
+## Save an index for later searches
+
+Save the chunks, vectors, keyword index, and source metadata in a local
+SQLite file when building the index:
+
+```sh
+uv run python -m backend.retrieval data/raw/askrepo-eval.json "list_files" --mode hybrid --save-index data/processed/askrepo.sqlite3
+uv run python -m backend.retrieval data/processed/askrepo.sqlite3 "What does list_files return?" --mode hybrid --stored
+```
+
+Reopening uses the stored chunks and document vectors. Dense and hybrid
+queries still need the local model to embed the question. BM25 can search
+the saved index without a running model:
+
+```sh
+uv run python -m backend.retrieval data/processed/askrepo.sqlite3 "GitHubClient" --stored
+```
+
+The database records the model name, vector dimensions, original text,
+commit, and line citations. It checks these when reopening. Keep the same
+weights behind the recorded model name, and rebuild after changing models
+or ingesting another revision. Saving creates a complete replacement file
+before replacing the previous index. Store index files in the ignored
+`data/processed/` directory.
+
 ## Tests and CI
 
 GitHub Actions runs these same commands on pushes and pull requests. Tests

@@ -11,6 +11,8 @@ RAG means finding relevant pieces of repository content first and giving them to
 - Phase 1 resolves a ref to a commit, requires a complete tree, and downloads selected text with a per-file byte cap. The CLI emits commit-pinned source records and explicit skip reasons.
 - The potential corpus includes first-party tests. A small, manually reviewed JSON question set is pinned to a known AskRepo commit.
 - The GitHub Actions workflow installs locked dependencies and runs focused and full pytest suites using mocked API responses.
+- Phase 2 now supports citable chunks, local Nomic embeddings, exact cosine search, BM25, and reciprocal rank fusion. SQLite saves the chunks, vectors, keyword index, and pinned source metadata for later searches.
+- Grounded answer generation and the chat interface are the remaining steps for the first local chatbot. The larger evaluation set and portfolio features follow after that slice works.
 
 ## Architecture and approach
 

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import re
 import sqlite3
+import tempfile
 from collections.abc import Iterable
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
+from dataclasses import asdict
 from math import sumprod
 from pathlib import Path
 
@@ -25,10 +29,12 @@ class SearchIndex:
     def __init__(
         self, sources: Iterable[SourceRecord], *, embedder: LocalEmbedder | None = None
     ) -> None:
+        self._sources = list(sources)
         self._chunks = [
-            chunk for source in sources for chunk in chunk_source(source) if chunk.content.strip()
+            chunk for source in self._sources for chunk in chunk_source(source) if chunk.content.strip()
         ]
         self._embedder = embedder
+        self._embedding_model = getattr(embedder, "model", None)
         self._vectors = []
         if embedder is not None and self._chunks:
             documents = [
@@ -49,9 +55,144 @@ class SearchIndex:
                 "INSERT INTO code (path, symbol, content) VALUES (?, ?, ?)",
                 ((chunk.source.path, chunk.symbol, chunk.content) for chunk in self._chunks),
             )
+            self._db.commit()
         except sqlite3.Error:
             self._db.close()
             raise
+
+    def save(self, path: Path) -> None:
+        """Atomically save chunks, vectors, model name, and their source snapshot."""
+        if not self._sources:
+            raise ValueError("An empty source snapshot cannot be saved.")
+        first = self._sources[0]
+        identity = (first.owner, first.repository, first.commit_sha)
+        if any((source.owner, source.repository, source.commit_sha) != identity for source in self._sources):
+            raise ValueError("A saved index must contain a single repository snapshot.")
+        snapshot = {
+            "snapshot": dict(zip(("owner", "repository", "commit_sha"), identity)),
+            "sources": [asdict(source) for source in self._sources],
+        }
+        source_ids = {source: index for index, source in enumerate(self._sources)}
+        metadata = {
+            "version": 1,
+            "model": self._embedding_model,
+            "dimension": len(self._vectors[0]) if self._vectors else None,
+            "snapshot": snapshot,
+        }
+        if self._vectors and not metadata["model"]:
+            raise ValueError("The embedding model must have a name before its vectors can be saved.")
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        os.close(handle)
+        try:
+            with closing(sqlite3.connect(temporary)) as db:
+                self._db.backup(db)
+                with db:
+                    db.execute("CREATE TABLE IF NOT EXISTS metadata (payload TEXT NOT NULL)")
+                    db.execute(
+                        """CREATE TABLE IF NOT EXISTS chunks (
+                            id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL,
+                            start_line INTEGER NOT NULL, end_line INTEGER NOT NULL,
+                            content TEXT NOT NULL, symbol TEXT NOT NULL, vector TEXT
+                        )"""
+                    )
+                    db.execute("DELETE FROM metadata")
+                    db.execute("DELETE FROM chunks")
+                    db.execute("INSERT INTO metadata VALUES (?)", (json.dumps(metadata),))
+                    db.executemany(
+                        "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            (
+                                index + 1, source_ids[chunk.source], chunk.start_line, chunk.end_line,
+                                chunk.content, chunk.symbol,
+                                json.dumps(self._vectors[index]) if self._vectors else None,
+                            )
+                            for index, chunk in enumerate(self._chunks)
+                        ),
+                    )
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+    @classmethod
+    def open(cls, path: Path, *, embedder: LocalEmbedder | None = None) -> SearchIndex:
+        """Open a saved index without invoking document embedding or chunking."""
+        self = cls.__new__(cls)
+        self._db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = self._db.execute("SELECT payload FROM metadata").fetchall()
+            if len(rows) != 1:
+                raise ValueError("The saved index metadata is incomplete.")
+            metadata = json.loads(rows[0][0])
+            if metadata.get("version") != 1:
+                raise ValueError("The saved index version is unsupported.")
+            self._sources = _snapshot_sources(metadata["snapshot"])
+            if not self._sources:
+                raise ValueError("The saved index contains no source records.")
+            model = metadata["model"]
+            if model is not None and (not isinstance(model, str) or not model):
+                raise ValueError("The saved index has an invalid embedding model name.")
+            if embedder is not None and model != embedder.model:
+                raise EmbeddingError("Use the embedding model recorded in the saved index.")
+            self._embedder = embedder
+            self._embedding_model = model
+            self._chunks = []
+            self._vectors = []
+            dimension = metadata["dimension"]
+            if dimension is not None and (
+                type(dimension) is not int or dimension < 1 or model is None
+            ):
+                raise ValueError("The saved index has an invalid vector dimension.")
+            for row in self._db.execute("SELECT * FROM chunks ORDER BY id"):
+                index, source_id, start, end, content, symbol, raw_vector = row
+                if (
+                    index != len(self._chunks) + 1
+                    or type(source_id) is not int
+                    or not 0 <= source_id < len(self._sources)
+                    or type(start) is not int or type(end) is not int
+                    or start < 1 or end < start
+                    or not isinstance(content, str) or not content.strip()
+                    or not isinstance(symbol, str)
+                ):
+                    raise ValueError("The saved index contains an invalid chunk.")
+                source = self._sources[source_id]
+                lines = source.content.split("\n")
+                span = "\n".join(lines[start - 1:end])
+                if end < len(lines):
+                    span += "\n"
+                if end > source.line_count or content not in span:
+                    raise ValueError("A saved chunk does not match its source lines.")
+                self._chunks.append(SourceChunk(source, start, end, content, symbol))
+                if model is not None:
+                    vector = json.loads(raw_vector)
+                    if (
+                        not isinstance(vector, list) or not vector
+                        or any(type(value) not in {int, float} or not math.isfinite(value) for value in vector)
+                        or abs(math.hypot(*vector) - 1) > 1e-6
+                        or len(vector) != dimension
+                    ):
+                        raise ValueError("The saved index contains an invalid vector.")
+                    self._vectors.append(tuple(vector))
+                elif raw_vector is not None:
+                    raise ValueError("The saved index has vectors without a model name.")
+            indexed = self._db.execute(
+                "SELECT rowid, path, symbol, content FROM code ORDER BY rowid"
+            ).fetchall()
+            expected = [
+                (index + 1, chunk.source.path, chunk.symbol, chunk.content)
+                for index, chunk in enumerate(self._chunks)
+            ]
+            if indexed != expected:
+                raise ValueError("The saved keyword index does not match its chunks.")
+        except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as error:
+            self._db.close()
+            raise ValueError(f"Could not open the saved index: {error}") from None
+        except EmbeddingError:
+            self._db.close()
+            raise
+        return self
 
     @property
     def chunk_count(self) -> int:
@@ -128,6 +269,10 @@ def search_sources(
 def load_snapshot_sources(path: Path) -> list[SourceRecord]:
     """Read source records emitted by the Phase 1 ingestion CLI."""
     payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    return _snapshot_sources(payload)
+
+
+def _snapshot_sources(payload: object) -> list[SourceRecord]:
     if not isinstance(payload, dict) or not isinstance(payload.get("sources"), list):
         raise ValueError("Expected an ingestion JSON object with a sources list.")
     snapshot = payload.get("snapshot")
@@ -165,22 +310,37 @@ def load_snapshot_sources(path: Path) -> list[SourceRecord]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshot", type=Path, help="JSON emitted by main.py --ingest")
+    parser.add_argument("snapshot", type=Path, help="Ingestion JSON, or a database with --stored")
     parser.add_argument("question", help="Search terms or a question")
     parser.add_argument("--limit", type=int, default=8, help="Maximum excerpts to return")
     parser.add_argument("--mode", choices=SEARCH_MODES, default="bm25")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Local Nomic embedding model name")
     parser.add_argument("--embedding-url", default=DEFAULT_EMBEDDING_URL, help="Loopback server URL")
+    storage = parser.add_mutually_exclusive_group()
+    storage.add_argument("--save-index", type=Path, help="Save this snapshot index as a SQLite file")
+    storage.add_argument("--stored", action="store_true", help="Search a saved SQLite index")
     args = parser.parse_args()
+    if args.limit < 1:
+        parser.error("--limit must be positive")
+    if args.save_index and args.save_index.resolve() == args.snapshot.resolve():
+        parser.error("--save-index must differ from the input snapshot")
     try:
-        sources = load_snapshot_sources(args.snapshot)
+        sources = [] if args.stored else load_snapshot_sources(args.snapshot)
         model = (
             nullcontext()
             if args.mode == "bm25"
             else LocalEmbedder(model=args.model, base_url=args.embedding_url)
         )
-        with model as embedder, SearchIndex(sources, embedder=embedder) as index:
-            results = index.search(args.question, mode=args.mode, limit=args.limit)
+        with model as embedder:
+            index = (
+                SearchIndex.open(args.snapshot, embedder=embedder)
+                if args.stored
+                else SearchIndex(sources, embedder=embedder)
+            )
+            with index:
+                results = index.search(args.question, mode=args.mode, limit=args.limit)
+                if args.save_index:
+                    index.save(args.save_index)
     except (OSError, ValueError, sqlite3.Error, EmbeddingError) as error:
         parser.exit(1, f"error: {error}\n")
 
