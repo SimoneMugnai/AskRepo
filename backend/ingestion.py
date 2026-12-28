@@ -1,6 +1,7 @@
 """Load supported source text from a pinned GitHub snapshot."""
 
 import re
+import json
 from dataclasses import dataclass
 
 from backend.github.client import GitHubClient
@@ -54,6 +55,22 @@ def ingest_repository(
 
         language = language_for_path(file.path)
         assert language is not None
+        if language == "jupyter":
+            try:
+                notebook = json.loads(content)
+                cells = notebook["cells"]
+                if not isinstance(cells, list) or not all(
+                    isinstance(cell, dict) and isinstance(cell.get("source"), (str, list))
+                    and (
+                        isinstance(cell["source"], str)
+                        or all(isinstance(line, str) for line in cell["source"])
+                    )
+                    for cell in cells
+                ):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                skipped.append(SkippedFile(file.path, "invalid_notebook"))
+                continue
         sources.append(
             SourceRecord(
                 owner=owner,

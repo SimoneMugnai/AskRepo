@@ -1,4 +1,4 @@
-"""Compare retrieval methods on one pinned repository snapshot."""
+"""Compare retrieval methods on pinned repository snapshots."""
 
 import argparse
 import json
@@ -26,10 +26,18 @@ def evaluate_retrieval(
     if not sources:
         raise ValueError("The snapshot has no source records to evaluate.")
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
-    repository = f"{sources[0].owner}/{sources[0].repository}"
-    commit = sources[0].commit_sha
-    if (fixture["repository"], fixture["commit"]) != (repository, commit):
-        raise ValueError("The fixture repository and commit must match the snapshot.")
+    portfolio = "snapshots" in fixture
+    if portfolio:
+        declared = {
+            entry["repository"]: entry["commit_sha"] for entry in fixture["snapshots"]
+        }
+        if len(declared) != len(fixture["snapshots"]):
+            raise ValueError("Each repository must have one declared fixture revision.")
+    else:
+        declared = {fixture["repository"]: fixture["commit"]}
+    indexed = {f"{source.owner}/{source.repository}": source.commit_sha for source in sources}
+    if declared != indexed:
+        raise ValueError("The fixture repository and commit mappings must match the indexed snapshot.")
 
     questions = fixture["questions"]
     answerable = [question for question in questions if question["decision"] == "answer"]
@@ -41,8 +49,14 @@ def evaluate_retrieval(
     started = perf_counter()
     with SearchIndex(sources, embedder=embedder) as index:
         index_seconds = perf_counter() - started
+        summary = index.summary
         for question in questions:
-            expected = question["sources"]
+            expected = (
+                [f"{source['repository']}:{source['path']}" for source in question["sources"]]
+                if portfolio
+                else question["sources"]
+            )
+            repositories = question.get("repositories")
             scored = question["decision"] == "answer"
             needs_all = question["category"] == "cross-file"
             row = {
@@ -52,13 +66,19 @@ def evaluate_retrieval(
                 "decision": question["decision"],
                 "modes": {},
             }
+            if repositories is not None:
+                row["repositories"] = repositories
             for mode in SEARCH_MODES:
                 started = perf_counter()
-                matches = index.search(question["question"], mode=mode, limit=limit)
+                matches = index.search(
+                    question["question"], mode=mode, limit=limit, repositories=repositories
+                )
                 query_ms[mode].append((perf_counter() - started) * 1000)
                 first_ranks = {}
                 for rank, chunk in enumerate(matches, start=1):
-                    first_ranks.setdefault(chunk.source.path, rank)
+                    source = chunk.source
+                    key = f"{source.owner}/{source.repository}:{source.path}" if portfolio else source.path
+                    first_ranks.setdefault(key, rank)
                 ranks = {path: first_ranks.get(path) for path in expected}
                 present = sum(rank is not None for rank in ranks.values())
                 hit = None
@@ -74,12 +94,16 @@ def evaluate_retrieval(
                 }
             details.append(row)
 
+    report_scope = (
+        {"repositories": summary["repositories"]}
+        if portfolio
+        else {"repository": fixture["repository"], "commit": fixture["commit"]}
+    )
     return {
-        "repository": repository,
-        "commit": commit,
+        **report_scope,
         "cutoff": limit,
-        "source_count": len(sources),
-        "chunk_count": index.chunk_count,
+        "source_count": summary["source_count"],
+        "chunk_count": summary["chunk_count"],
         "rrf_k": RRF_K,
         "answerable_count": len(answerable),
         "cross_file_count": sum(question["category"] == "cross-file" for question in answerable),

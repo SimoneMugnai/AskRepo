@@ -35,6 +35,7 @@ def test_ingestion_is_pinned_deterministic_and_reports_skips(monkeypatch, capsys
     add_blob(entries, blobs, "tests/test_example.py", b"assert True\n")
     add_blob(entries, blobs, "pyproject.toml", b"")
     add_blob(entries, blobs, "bad.py", b"\xff")
+    add_blob(entries, blobs, "bad.ipynb", b"{")
     add_blob(entries, blobs, "binary.md", b"\x00binary")
     add_blob(entries, blobs, "big.py", b"a" * (MAX_FILE_SIZE + 1))
     add_blob(entries, blobs, "underreported.py", b"b" * (MAX_FILE_SIZE + 1), size=1)
@@ -88,6 +89,7 @@ def test_ingestion_is_pinned_deterministic_and_reports_skips(monkeypatch, capsys
     }
     assert {item.path: item.reason for item in first.skipped} == {
         "bad.py": "invalid_utf8",
+        "bad.ipynb": "invalid_notebook",
         "big.py": "oversized",
         "binary.md": "binary",
         "build/generated.py": "excluded_directory",

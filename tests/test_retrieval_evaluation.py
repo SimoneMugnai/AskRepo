@@ -46,7 +46,7 @@ def test_comparison_scores_cross_file_evidence_and_requires_pinned_fixture(tmp_p
     class FakeIndex:
         def __init__(self, records, *, embedder):
             self.chunks = [chunk_source(source)[0] for source in records]
-            self.chunk_count = len(self.chunks)
+            self.summary = {"source_count": len(records), "chunk_count": len(self.chunks)}
 
         def __enter__(self):
             return self
@@ -54,13 +54,15 @@ def test_comparison_scores_cross_file_evidence_and_requires_pinned_fixture(tmp_p
         def __exit__(self, *args):
             return None
 
-        def search(self, question, *, mode, limit):
+        def search(self, question, *, mode, limit, repositories):
             assert question in {item["question"] for item in fixture["questions"]}
             assert limit == 10
+            assert repositories is None
             return self.chunks[:1] if mode == "bm25" else self.chunks
 
     monkeypatch.setattr(evaluation, "SearchIndex", FakeIndex)
     report = evaluation.evaluate_retrieval(snapshot, fixture_path, None)
+    assert (report["repository"], report["commit"]) == ("octocat/example", commit)
     assert report["unscored_abstentions"] == ["q11"]
     assert report["cross_file_count"] == 1
     assert {
@@ -81,3 +83,73 @@ def test_comparison_scores_cross_file_evidence_and_requires_pinned_fixture(tmp_p
     fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
     with pytest.raises(ValueError, match="must match"):
         evaluation.evaluate_retrieval(snapshot, fixture_path, None)
+
+
+def test_portfolio_evaluation_requires_pinned_repositories_and_qualifies_evidence(tmp_path):
+    revisions = {"alpha": "a" * 40, "beta": "b" * 40}
+    sources = [
+        SourceRecord(
+            owner="octocat", repository=repository, commit_sha=commit, path="README.md",
+            blob_sha="c" * 40, source_url=github_source_url("octocat", repository, commit, "README.md"),
+            content="Shared architecture", language="markdown", size=19, line_count=1,
+        )
+        for repository, commit in revisions.items()
+    ]
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps({
+        "snapshots": [
+            {"owner": "octocat", "repository": repository, "commit_sha": commit}
+            for repository, commit in revisions.items()
+        ],
+        "sources": [asdict(source) for source in sources],
+    }), encoding="utf-8")
+    fixture_path = tmp_path / "fixture.json"
+    fixture = {
+        "snapshots": [
+            {"repository": f"octocat/{repository}", "commit_sha": commit}
+            for repository, commit in reversed(list(revisions.items()))
+        ],
+        "questions": [
+            {
+                "id": "cross", "question": "Shared architecture",
+                "decision": "answer", "category": "cross-file",
+                "sources": [
+                    {"repository": f"octocat/{name}", "path": "README.md"} for name in revisions
+                ],
+            },
+            {
+                "id": "scoped", "question": "Shared architecture",
+                "decision": "answer", "category": "lookup",
+                "repositories": ["octocat/beta"],
+                "sources": [{"repository": "octocat/beta", "path": "README.md"}],
+            },
+        ],
+    }
+    fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
+
+    class FakeEmbedder:
+        def embed_documents(self, documents):
+            return [[1.0, 0.0] for _ in documents]
+
+        def embed_query(self, query):
+            return [1.0, 0.0]
+
+    report = evaluation.evaluate_retrieval(snapshot, fixture_path, FakeEmbedder(), limit=1)
+    assert report["repositories"] == [
+        {"repository": f"octocat/{name}", "commit_sha": commit, "source_count": 1}
+        for name, commit in revisions.items()
+    ]
+    cross, scoped = report["questions"]
+    for mode in evaluation.SEARCH_MODES:
+        assert cross["modes"][mode]["hit"] is False
+        assert cross["modes"][mode]["expected_path_ranks"] == {
+            "octocat/alpha:README.md": 1, "octocat/beta:README.md": None
+        }
+        assert scoped["modes"][mode]["hit"] is True
+        assert scoped["modes"][mode]["expected_path_ranks"] == {"octocat/beta:README.md": 1}
+        assert "/beta/" in scoped["modes"][mode]["ranked_citations"][0]
+
+    fixture["snapshots"].pop()
+    fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
+    with pytest.raises(ValueError, match="must match"):
+        evaluation.evaluate_retrieval(snapshot, fixture_path, FakeEmbedder())

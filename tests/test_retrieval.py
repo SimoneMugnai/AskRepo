@@ -96,7 +96,7 @@ def test_bm25_dense_and_hybrid_rank_the_same_chunks():
         "dense": ["models.py", "client.py", "README.md"],
         "hybrid": ["client.py", "models.py", "README.md"],
     }
-    assert embedder.documents[0] == f"client.py\nlist_files\n{lexical.content}"
+    assert embedder.documents[0] == f"octocat/example\nclient.py\nlist_files\n{lexical.content}"
 
 
 @pytest.mark.parametrize(

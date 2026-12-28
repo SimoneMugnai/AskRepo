@@ -38,7 +38,9 @@ class SearchIndex:
         self._vectors = []
         if embedder is not None and self._chunks:
             documents = [
-                f"{chunk.source.path}\n{chunk.symbol}\n{chunk.content}" for chunk in self._chunks
+                f"{chunk.source.owner}/{chunk.source.repository}\n"
+                f"{chunk.source.path}\n{chunk.symbol}\n{chunk.content}"
+                for chunk in self._chunks
             ]
             self._vectors = embedder.embed_documents(documents)
 
@@ -64,17 +66,20 @@ class SearchIndex:
         """Atomically save chunks, vectors, model name, and their source snapshot."""
         if not self._sources:
             raise ValueError("An empty source snapshot cannot be saved.")
-        first = self._sources[0]
-        identity = (first.owner, first.repository, first.commit_sha)
-        if any((source.owner, source.repository, source.commit_sha) != identity for source in self._sources):
-            raise ValueError("A saved index must contain a single repository snapshot.")
+        identities = sorted({
+            (source.owner, source.repository, source.commit_sha) for source in self._sources
+        })
         snapshot = {
-            "snapshot": dict(zip(("owner", "repository", "commit_sha"), identity)),
+            "snapshots": [
+                dict(zip(("owner", "repository", "commit_sha"), identity))
+                for identity in identities
+            ],
             "sources": [asdict(source) for source in self._sources],
         }
+        _snapshot_sources(snapshot)
         source_ids = {source: index for index, source in enumerate(self._sources)}
         metadata = {
-            "version": 1,
+            "version": 2,
             "model": self._embedding_model,
             "dimension": len(self._vectors[0]) if self._vectors else None,
             "snapshot": snapshot,
@@ -126,7 +131,7 @@ class SearchIndex:
             if len(rows) != 1:
                 raise ValueError("The saved index metadata is incomplete.")
             metadata = json.loads(rows[0][0])
-            if metadata.get("version") != 1:
+            if metadata.get("version") not in {1, 2}:
                 raise ValueError("The saved index version is unsupported.")
             self._sources = _snapshot_sources(metadata["snapshot"])
             if not self._sources:
@@ -198,28 +203,78 @@ class SearchIndex:
     def chunk_count(self) -> int:
         return len(self._chunks)
 
+    @property
+    def summary(self) -> dict:
+        repositories = {}
+        for source in self._sources:
+            name = f"{source.owner}/{source.repository}"
+            if name not in repositories:
+                repositories[name] = {
+                    "repository": name, "commit_sha": source.commit_sha, "source_count": 0
+                }
+            repositories[name]["source_count"] += 1
+        return {
+            "repositories": [repositories[name] for name in sorted(repositories)],
+            "source_count": len(self._sources),
+            "chunk_count": self.chunk_count,
+        }
+
     def __enter__(self) -> SearchIndex:
         return self
 
     def __exit__(self, *args: object) -> None:
         self._db.close()
 
-    def search(self, question: str, *, mode: str = "bm25", limit: int = 8) -> list[SourceChunk]:
+    def overview_chunks(self, repositories: list[str]) -> list[SourceChunk]:
+        """Provide one source excerpt per project for a portfolio overview."""
+        selected = set(repositories)
+        candidates = sorted(
+            self._chunks,
+            key=lambda chunk: (
+                chunk.source.path.casefold() != "readme.md",
+                Path(chunk.source.path).name not in {"main.py", "main.rs"},
+                chunk.source.language not in {"markdown", "python", "rust", "r", "jupyter"},
+                chunk.source.path, chunk.start_line,
+            ),
+        )
+        chosen = {}
+        for chunk in candidates:
+            name = f"{chunk.source.owner}/{chunk.source.repository}"
+            if name in selected:
+                chosen.setdefault(name, chunk)
+        return [chosen[name] for name in sorted(chosen)]
+
+    def search(
+        self, question: str, *, mode: str = "bm25", limit: int = 8,
+        repositories: list[str] | None = None,
+    ) -> list[SourceChunk]:
         if limit < 1:
             raise ValueError("The result limit must be positive.")
         if mode not in SEARCH_MODES:
             raise ValueError(f"Unknown search mode: {mode!r}.")
         if mode != "bm25" and self._embedder is None:
             raise EmbeddingError("Dense and hybrid search require a local embedding model.")
+        selected = None
+        if repositories is not None:
+            selected = set(repositories)
+            available = {item["repository"] for item in self.summary["repositories"]}
+            if not selected or not selected <= available:
+                raise ValueError("Select one or more repositories present in the index.")
         if not question.strip() or not self._chunks:
             return []
 
         if mode == "bm25":
-            order = self._rank_bm25(question, limit)
+            order = self._rank_bm25(question, self.chunk_count if selected else limit)
         elif mode == "dense":
             order = self._rank_dense(question)
         else:
             order = _fuse(self._rank_bm25(question, self.chunk_count), self._rank_dense(question))
+        if selected is not None:
+            order = [
+                index for index in order
+                if f"{self._chunks[index].source.owner}/{self._chunks[index].source.repository}"
+                in selected
+            ]
         return [self._chunks[index] for index in order[:limit]]
 
     def _rank_bm25(self, question: str, limit: int) -> list[int]:
@@ -275,15 +330,22 @@ def load_snapshot_sources(path: Path) -> list[SourceRecord]:
 def _snapshot_sources(payload: object) -> list[SourceRecord]:
     if not isinstance(payload, dict) or not isinstance(payload.get("sources"), list):
         raise ValueError("Expected an ingestion JSON object with a sources list.")
-    snapshot = payload.get("snapshot")
-    if not isinstance(snapshot, dict):
+    snapshots = payload.get("snapshots", [payload.get("snapshot")])
+    if not isinstance(snapshots, list) or not snapshots:
         raise ValueError("The ingestion JSON is missing snapshot metadata.")
-    commit_sha = snapshot.get("commit_sha")
-    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
-        raise ValueError("The snapshot is missing a full commit SHA.")
-    owner, repository = snapshot.get("owner"), snapshot.get("repository")
-    if not isinstance(owner, str) or not isinstance(repository, str):
-        raise ValueError("The snapshot is missing its repository identity.")
+    revisions = {}
+    for snapshot in snapshots:
+        if not isinstance(snapshot, dict):
+            raise ValueError("The ingestion JSON is missing snapshot metadata.")
+        commit_sha = snapshot.get("commit_sha")
+        if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+            raise ValueError("The snapshot is missing a full commit SHA.")
+        owner, repository = snapshot.get("owner"), snapshot.get("repository")
+        if not isinstance(owner, str) or not isinstance(repository, str):
+            raise ValueError("The snapshot is missing its repository identity.")
+        if (owner, repository) in revisions:
+            raise ValueError("Each repository must have one declared revision.")
+        revisions[owner, repository] = commit_sha
 
     sources = []
     for entry in payload["sources"]:
@@ -291,18 +353,16 @@ def _snapshot_sources(payload: object) -> list[SourceRecord]:
             source = SourceRecord(**entry)
         except TypeError:
             raise ValueError("The snapshot contains an invalid source record.") from None
-        if (
-            source.commit_sha != commit_sha
-            or source.owner != owner
-            or source.repository != repository
-        ):
+        if revisions.get((source.owner, source.repository)) != source.commit_sha:
             raise ValueError("A source record does not belong to the declared snapshot.")
         if not all(
             isinstance(value, str)
             for value in (source.path, source.language, source.content, source.source_url)
         ):
             raise ValueError("The snapshot contains an invalid text source.")
-        if source.source_url != github_source_url(owner, repository, commit_sha, source.path):
+        if source.source_url != github_source_url(
+            source.owner, source.repository, source.commit_sha, source.path
+        ):
             raise ValueError("A source citation does not match the declared snapshot.")
         sources.append(source)
     return sources
@@ -316,6 +376,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=SEARCH_MODES, default="bm25")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Local Nomic embedding model name")
     parser.add_argument("--embedding-url", default=DEFAULT_EMBEDDING_URL, help="Loopback server URL")
+    parser.add_argument("--repository", action="append", help="Limit search to owner/repository")
     storage = parser.add_mutually_exclusive_group()
     storage.add_argument("--save-index", type=Path, help="Save this snapshot index as a SQLite file")
     storage.add_argument("--stored", action="store_true", help="Search a saved SQLite index")
@@ -338,7 +399,9 @@ def main() -> None:
                 else SearchIndex(sources, embedder=embedder)
             )
             with index:
-                results = index.search(args.question, mode=args.mode, limit=args.limit)
+                results = index.search(
+                    args.question, mode=args.mode, limit=args.limit, repositories=args.repository
+                )
                 if args.save_index:
                     index.save(args.save_index)
     except (OSError, ValueError, sqlite3.Error, EmbeddingError) as error:
