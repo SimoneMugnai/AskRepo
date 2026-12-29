@@ -22,11 +22,20 @@ LANGUAGE_BY_EXTENSION = {
     ".py": "python",
     ".yml": "yaml",
     ".yaml": "yaml",
+    ".r": "r",
+    ".rmd": "markdown",
+    ".rs": "rust",
+    ".toml": "toml",
+    ".ipynb": "jupyter",
+    ".json": "json",
+    ".rst": "text",
 }
 LANGUAGE_BY_NAME = {
     ".python-version": "text",
     "dockerfile": "dockerfile",
     "pyproject.toml": "toml",
+    "description": "text",
+    "namespace": "r",
 }
 
 

@@ -4,6 +4,17 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
+class GitHubRepository:
+    """Public repository metadata from a GitHub profile."""
+
+    owner: str
+    name: str
+    default_branch: str
+    fork: bool
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
 class GitHubFile:
     """A file tracked in a specific revision of a GitHub repository."""
 

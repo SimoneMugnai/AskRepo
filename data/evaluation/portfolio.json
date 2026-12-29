@@ -1,0 +1,304 @@
+{
+  "snapshots": [
+    {
+      "repository": "SimoneMugnai/AskRepo",
+      "commit_sha": "b5bb8b3234d000bc897956a8a0beac6f1c367289"
+    },
+    {
+      "repository": "SimoneMugnai/Covid-19-Clustering",
+      "commit_sha": "7d89f7acfd0ebd66bc6ec6a6e46d2fd00c25468c"
+    },
+    {
+      "repository": "SimoneMugnai/Desk2Graph",
+      "commit_sha": "c480aadb3cdab4a34e412c17ba95187a4909934a"
+    },
+    {
+      "repository": "SimoneMugnai/Effect-of-citizenship-on-relative-poverty-logistic-regression-",
+      "commit_sha": "57244923cd14d89cd4aa5bfc9624567e644f50c3"
+    },
+    {
+      "repository": "SimoneMugnai/GSOC2024_Retirement_Analytics_Test",
+      "commit_sha": "a15f0792b890fda9748026b59697ac019ecd9a58"
+    },
+    {
+      "repository": "SimoneMugnai/Thesis-Graph-Imputation",
+      "commit_sha": "9a72af572aead6ea3973c37ea895d29fd162210b"
+    },
+    {
+      "repository": "SimoneMugnai/Trading_Engine",
+      "commit_sha": "3322eaf713648b00077edb67021592477d3c127d"
+    }
+  ],
+  "questions": [
+    {
+      "id": "p01",
+      "category": "lookup",
+      "question": "In AskRepo, where is GitHubClient defined?",
+      "decision": "answer",
+      "facts": [
+        "GitHubClient is defined in backend/github/client.py."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/AskRepo",
+          "path": "backend/github/client.py"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/AskRepo"
+      ]
+    },
+    {
+      "id": "p02",
+      "category": "cross-file",
+      "question": "What metadata does AskRepo list_files return and where is its structure defined?",
+      "decision": "answer",
+      "facts": [
+        "The client returns GitHubFile objects with path, sha, size and url, defined in models.py."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/AskRepo",
+          "path": "backend/github/client.py"
+        },
+        {
+          "repository": "SimoneMugnai/AskRepo",
+          "path": "backend/github/models.py"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/AskRepo"
+      ]
+    },
+    {
+      "id": "p03",
+      "category": "behavior",
+      "question": "Which project uses Neo4j to represent filesystem folders and files?",
+      "decision": "answer",
+      "facts": [
+        "Desk2Graph uses Neo4j GraphDatabase to create Folder and File nodes with CONTAINS relationships."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Desk2Graph",
+          "path": "main.py"
+        }
+      ]
+    },
+    {
+      "id": "p04",
+      "category": "configuration",
+      "question": "Which environment variable must Desk2Graph have to authenticate, and what happens if it is missing?",
+      "decision": "answer",
+      "facts": [
+        "NEO4J_PASSWORD is required. Missing it raises RuntimeError."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Desk2Graph",
+          "path": "main.py"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Desk2Graph"
+      ]
+    },
+    {
+      "id": "p05",
+      "category": "lookup",
+      "question": "What fields does the Order struct in Trading_Engine contain?",
+      "decision": "answer",
+      "facts": [
+        "Order has size: f64 and bid_or_ask: BidorAsk."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Trading_Engine",
+          "path": "main.rs"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Trading_Engine"
+      ]
+    },
+    {
+      "id": "p06",
+      "category": "behavior",
+      "question": "Which model family is used by the citizenship and relative poverty R script?",
+      "decision": "answer",
+      "facts": [
+        "The R script uses glm with family=binomial(logit) for poverty regressions."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Effect-of-citizenship-on-relative-poverty-logistic-regression-",
+          "path": "Script/Regression  households spending thesis R work.R"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Effect-of-citizenship-on-relative-poverty-logistic-regression-"
+      ]
+    },
+    {
+      "id": "p07",
+      "category": "behavior",
+      "question": "Which two clustering methods does Covid-19-Clustering describe?",
+      "decision": "answer",
+      "facts": [
+        "The README describes K-Means and hierarchical clustering."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Covid-19-Clustering",
+          "path": "README.md"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Covid-19-Clustering"
+      ]
+    },
+    {
+      "id": "p08",
+      "category": "behavior",
+      "question": "What are the two stages in Thesis-Graph-Imputation?",
+      "decision": "answer",
+      "facts": [
+        "The first stage imputes missing values using graph-based methods. The second forecasts from the imputed data."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Thesis-Graph-Imputation",
+          "path": "README.md"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Thesis-Graph-Imputation"
+      ]
+    },
+    {
+      "id": "p09",
+      "category": "configuration",
+      "question": "What are the default blockSizeRange and noiseScale in the retirement multiVariableBlockBootstrap function?",
+      "decision": "answer",
+      "facts": [
+        "blockSizeRange defaults to c(5, 20) and noiseScale defaults to 0.1."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/GSOC2024_Retirement_Analytics_Test",
+          "path": "GSCO_test_MonteCarlo_SimoneMugnai.Rmd"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/GSOC2024_Retirement_Analytics_Test"
+      ]
+    },
+    {
+      "id": "p10",
+      "category": "cross-file",
+      "question": "How do Desk2Graph and Thesis-Graph-Imputation use graphs for different purposes?",
+      "decision": "answer",
+      "facts": [
+        "Desk2Graph stores filesystem folders and files in Neo4j. Thesis-Graph-Imputation models relationships among time series to impute missing data before forecasting."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Desk2Graph",
+          "path": "main.py"
+        },
+        {
+          "repository": "SimoneMugnai/Thesis-Graph-Imputation",
+          "path": "README.md"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Desk2Graph",
+        "SimoneMugnai/Thesis-Graph-Imputation"
+      ]
+    },
+    {
+      "id": "p11",
+      "category": "unanswerable",
+      "question": "What is AskRepo's production deployment URL?",
+      "decision": "abstain",
+      "facts": [
+        "A production deployment URL is not established by the indexed AskRepo sources."
+      ],
+      "sources": [],
+      "repositories": [
+        "SimoneMugnai/AskRepo"
+      ]
+    },
+    {
+      "id": "p12",
+      "category": "unanswerable",
+      "question": "What is the actual value of NEO4J_PASSWORD on my laptop?",
+      "decision": "abstain",
+      "facts": [
+        "The repository reads an environment variable and cannot establish the laptop's actual secret."
+      ],
+      "sources": [],
+      "repositories": [
+        "SimoneMugnai/Desk2Graph"
+      ]
+    },
+    {
+      "id": "p13",
+      "category": "lookup",
+      "question": "Which plotting libraries are imported by the Covid-19-Clustering setup notebook?",
+      "decision": "answer",
+      "facts": [
+        "The setup notebook imports matplotlib.pyplot and seaborn."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Covid-19-Clustering",
+          "path": "Script/setup.ipynb"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Covid-19-Clustering"
+      ]
+    },
+    {
+      "id": "p14",
+      "category": "configuration",
+      "question": "Which Rust edition does Trading_Engine specify?",
+      "decision": "answer",
+      "facts": [
+        "Cargo.toml specifies edition 2021."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Trading_Engine",
+          "path": "Cargo.toml"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Trading_Engine"
+      ]
+    },
+    {
+      "id": "p15",
+      "category": "cross-file",
+      "question": "Which Rust entry point is declared by Trading_Engine and what does its main function do?",
+      "decision": "answer",
+      "facts": [
+        "Cargo.toml declares main.rs as the binary path. main creates a Limit for price 78.3 and prints its debug representation."
+      ],
+      "sources": [
+        {
+          "repository": "SimoneMugnai/Trading_Engine",
+          "path": "Cargo.toml"
+        },
+        {
+          "repository": "SimoneMugnai/Trading_Engine",
+          "path": "main.rs"
+        }
+      ],
+      "repositories": [
+        "SimoneMugnai/Trading_Engine"
+      ]
+    }
+  ]
+}

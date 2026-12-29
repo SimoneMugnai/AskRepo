@@ -11,7 +11,7 @@ from urllib.parse import quote
 import httpx
 
 from .exceptions import BlobTooLargeError, GitHubClientError, TruncatedTreeError
-from .models import GitHubFile, GitHubSnapshot
+from .models import GitHubFile, GitHubRepository, GitHubSnapshot
 
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 _ENTRY_MODES = {
@@ -60,6 +60,35 @@ class GitHubClient:
         """Close the underlying connection pool when this client owns it."""
         if self._owns_client:
             self._client.close()
+
+    def list_public_repositories(self, owner: str) -> list[GitHubRepository]:
+        """Return all public repositories owned by the profile, ordered by name."""
+        if not re.fullmatch(r"[a-zA-Z0-9-]+", owner):
+            raise GitHubClientError("A valid GitHub profile owner is required.")
+
+        repositories: dict[str, GitHubRepository] = {}
+        endpoint = f"/users/{owner}/repos"
+        operation = f"list public repositories for {owner}"
+        page = 1
+        while True:
+            response, payload = self._request_json(
+                endpoint,
+                operation,
+                params={"type": "owner", "sort": "full_name", "per_page": "100", "page": str(page)},
+            )
+            if not isinstance(payload, list):
+                raise GitHubClientError("GitHub returned a malformed repository listing.")
+            for entry in payload:
+                repository = self._to_public_repository(entry, owner)
+                if repository is None:
+                    continue
+                key = repository.name.casefold()
+                if key in repositories:
+                    raise GitHubClientError("GitHub returned duplicate repositories in the listing.")
+                repositories[key] = repository
+            if "next" not in response.links:
+                return [repositories[key] for key in sorted(repositories)]
+            page += 1
 
     def list_files(
         self, owner: str, repository: str, ref: str = "HEAD"
@@ -158,6 +187,14 @@ class GitHubClient:
     def _get_json(
         self, endpoint: str, operation: str, *, params: dict[str, str] | None = None
     ) -> dict[str, Any]:
+        _, payload = self._request_json(endpoint, operation, params=params)
+        if not isinstance(payload, dict):
+            raise GitHubClientError(f"GitHub returned an unexpected response while attempting to {operation}.")
+        return payload
+
+    def _request_json(
+        self, endpoint: str, operation: str, *, params: dict[str, str] | None = None
+    ) -> tuple[httpx.Response, Any]:
         try:
             response = self._client.get(endpoint, params=params, follow_redirects=False)
             self._check_status(response, operation)
@@ -166,9 +203,7 @@ class GitHubClient:
             raise GitHubClientError(f"Could not {operation} due to a network error.") from None
         except ValueError:
             raise GitHubClientError(f"GitHub returned invalid JSON while attempting to {operation}.") from None
-        if not isinstance(payload, dict):
-            raise GitHubClientError(f"GitHub returned an unexpected response while attempting to {operation}.")
-        return payload
+        return response, payload
 
     @staticmethod
     def _check_status(response: httpx.Response, operation: str) -> None:
@@ -186,6 +221,33 @@ class GitHubClient:
     @staticmethod
     def _is_object_id(value: object) -> bool:
         return isinstance(value, str) and _OBJECT_ID.fullmatch(value) is not None
+
+    @classmethod
+    def _to_public_repository(cls, entry: object, owner: str) -> GitHubRepository | None:
+        malformed = "GitHub returned a malformed repository entry."
+        if not isinstance(entry, dict) or type(entry.get("private")) is not bool:
+            raise GitHubClientError(malformed)
+        if entry["private"] or entry.get("visibility", "public") != "public":
+            return None
+
+        account = entry.get("owner")
+        login = account.get("login") if isinstance(account, dict) else None
+        name, branch, fork, size = (
+            entry.get("name"), entry.get("default_branch"), entry.get("fork"), entry.get("size")
+        )
+        if (
+            not isinstance(login, str)
+            or login.casefold() != owner.casefold()
+            or not isinstance(name, str)
+            or not isinstance(branch, str)
+            or branch in {"", ".", ".."}
+            or type(fork) is not bool
+            or type(size) is not int
+            or size < 0
+        ):
+            raise GitHubClientError(malformed)
+        cls._repo_path(login, name)
+        return GitHubRepository(login, name, branch, fork, size)
 
     @classmethod
     def _validate_tree_entry(cls, entry: object) -> None:

@@ -1,14 +1,14 @@
 """Load supported source text from a pinned GitHub snapshot."""
 
 import re
+import json
 from dataclasses import dataclass
-from urllib.parse import quote
 
 from backend.github.client import GitHubClient
 from backend.github.exceptions import BlobTooLargeError
 from backend.github.filters import MAX_FILE_SIZE, exclusion_reason, language_for_path
 from backend.github.models import GitHubSnapshot
-from backend.sources import SourceRecord
+from backend.sources import SourceRecord, github_source_url
 
 _BINARY_CONTROL_BYTES = re.compile(rb"[\x00-\x08\x0b\x0e-\x1f\x7f]")
 
@@ -33,7 +33,6 @@ def ingest_repository(
     snapshot = client.resolve_snapshot(owner, repository, ref)
     sources: list[SourceRecord] = []
     skipped: list[SkippedFile] = []
-    source_root = f"https://github.com/{owner}/{repository}/blob/{snapshot.commit_sha}"
     for file in snapshot.files:
         reason = exclusion_reason(file)
         if reason is not None:
@@ -56,6 +55,22 @@ def ingest_repository(
 
         language = language_for_path(file.path)
         assert language is not None
+        if language == "jupyter":
+            try:
+                notebook = json.loads(content)
+                cells = notebook["cells"]
+                if not isinstance(cells, list) or not all(
+                    isinstance(cell, dict) and isinstance(cell.get("source"), (str, list))
+                    and (
+                        isinstance(cell["source"], str)
+                        or all(isinstance(line, str) for line in cell["source"])
+                    )
+                    for cell in cells
+                ):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                skipped.append(SkippedFile(file.path, "invalid_notebook"))
+                continue
         sources.append(
             SourceRecord(
                 owner=owner,
@@ -63,7 +78,7 @@ def ingest_repository(
                 commit_sha=snapshot.commit_sha,
                 path=file.path,
                 blob_sha=file.sha,
-                source_url=f"{source_root}/{quote(file.path)}",
+                source_url=github_source_url(owner, repository, snapshot.commit_sha, file.path),
                 content=content,
                 language=language,
                 size=len(data),
