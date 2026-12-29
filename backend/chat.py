@@ -10,6 +10,7 @@ from pathlib import Path
 
 from backend.answers import DEFAULT_CHAT_MODEL, DEFAULT_CHAT_URL, AnswerResult, Citation, LocalChatModel, runtime_value_refusal
 from backend.chunking import SourceChunk
+from backend.code_facts import metadata_answer
 from backend.embeddings import DEFAULT_EMBEDDING_URL, DEFAULT_MODEL, LocalEmbedder
 from backend.retrieval import SEARCH_MODES, SearchIndex
 
@@ -268,6 +269,8 @@ def answer_question(
             chunks = list(unique.values())[:max(10, len(balanced))]
         if not separate:
             chunks, required = _context_with_dependencies(index, _behavior_sources(question, chunks), question)
+    if not groups and (fact := metadata_answer(question, tuple(chunks))) is not None:
+        return fact
     with LocalChatModel(model=settings.chat_model, base_url=settings.chat_url) as model:
         if groups:
             return _comparison_answer(model, question, groups)

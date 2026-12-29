@@ -97,7 +97,10 @@ def main() -> None:
                     "ASKREPO_CHAT_URL": "http://127.0.0.1:18082",
                     "ASKREPO_CHAT_MODEL": args.chat_model,
                 })
-                common = ["--host", "127.0.0.1", "--threads", "4", "--n-gpu-layers", "0"]
+                common = [
+                    "--host", "127.0.0.1", "--threads", "4", "--n-gpu-layers", "0",
+                    "--cache-ram", "0", "--ctx-checkpoints", "0",
+                ]
                 start("embeddings", [
                     str(args.runtime), "--model", str(args.embedding_weights), *common,
                     "--embedding", "--pooling", "mean", "--alias", "nomic-embed-text",
@@ -107,7 +110,7 @@ def main() -> None:
                 start("chat-model", [
                     str(args.runtime), "--model", str(args.chat_weights), *common,
                     "--alias", args.chat_model, "--port", "18082",
-                    "--ctx-size", "8192" if args.chat_model == "qwen3:0.6b" else "16384",
+                    "--ctx-size", "8192",
                     "--parallel", "1", "--jinja",
                 ], "http://127.0.0.1:18082/health")
 

@@ -36,10 +36,10 @@ _ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
         "abstain": {"type": "boolean"},
-        "answer": {"type": "string"},
         "source_ids": {"type": "array", "items": {"type": "integer"}},
+        "answer": {"type": "string"},
     },
-    "required": ["abstain", "answer", "source_ids"],
+    "required": ["abstain", "source_ids", "answer"],
     "additionalProperties": False,
 }
 

@@ -51,7 +51,7 @@ def test_comparison_uses_untrusted_evidence_and_resolves_links_locally():
         assert body["model"] == DEFAULT_CHAT_MODEL
         assert body["response_format"]["type"] == "json_schema"
         schema = body["response_format"]["json_schema"]["schema"]
-        assert schema["required"] == ["abstain", "answer", "source_ids"]
+        assert schema["required"] == ["abstain", "source_ids", "answer"]
         assert schema["properties"]["source_ids"]["items"] == {"type": "integer"}
         system, user = body["messages"]
         assert system["role"] == "system" and "untrusted" in system["content"]
@@ -82,7 +82,7 @@ def test_linked_source_pair_must_both_be_cited(refs):
         body = json.loads(request.content)
         assert "source_ids [1, 2] together" in body["messages"][1]["content"]
         assert list(body["response_format"]["json_schema"]["schema"]["properties"]) == [
-            "abstain", "answer", "source_ids",
+            "abstain", "source_ids", "answer",
         ]
         return _reply(_VALID | {"source_ids": refs})
 

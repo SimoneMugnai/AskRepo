@@ -175,11 +175,14 @@ def test_comparison_isolates_evidence_and_combines_only_complete_answers(tmp_pat
         assert [cite.commit_sha for cite in result.citations] == ["a" * 40, "b" * 40]
 
 
-def test_cross_file_answer_receives_imported_return_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize("deterministic", [False, True])
+def test_cross_file_answer_receives_imported_return_model(tmp_path, monkeypatch, deterministic):
     database = tmp_path / "cross-file.sqlite3"
     files = [
         ("pkg/client.py", "from .models import Result\n\ndef fetch() -> list[Result]:\n    return []\n"),
-        ("pkg/models.py", "# unrelated preamble\n" * 250 + "class Result:\n    path: str\n    length: int\n"),
+        ("pkg/models.py", "# unrelated preamble\n" * 250
+         + ("from dataclasses import dataclass\n@dataclass\n" if deterministic else "")
+         + "class Result:\n    path: str\n    length: int\n"),
     ]
     records = [SourceRecord(
         "owner", "project", "a" * 40, path, "b" * 40,
@@ -191,7 +194,7 @@ def test_cross_file_answer_receives_imported_return_model(tmp_path, monkeypatch)
 
     class Model:
         def __init__(self, **kwargs):
-            pass
+            assert not deterministic, "Exact dataclass metadata should not require generation."
 
         def __enter__(self):
             return self
@@ -211,3 +214,6 @@ def test_cross_file_answer_receives_imported_return_model(tmp_path, monkeypatch)
     result = chat.answer_question("What metadata does fetch return?",
                                 settings=replace(chat.ChatSettings(), index_path=database, mode="bm25"))
     assert not result.abstained
+    if deterministic:
+        assert "`path` (`str`), `length` (`int`)" in result.answer
+        assert {cite.path for cite in result.citations} == {"pkg/client.py", "pkg/models.py"}
