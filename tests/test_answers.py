@@ -102,6 +102,100 @@ def test_missing_required_source_cannot_produce_a_partial_answer():
     assert result.abstained and not result.citations
 
 
+@pytest.mark.parametrize("unsupported_retry", [False, True])
+def test_unique_identifier_match_regenerates_once_from_only_that_excerpt(unsupported_retry):
+    wrong = _chunk("unrelated = 1\n")
+    target = _chunk("def read_config(noiseScale=0.1, blockSizeRange=5): pass\n", "target")
+    distractor = _chunk("def read_config(noiseScale=1, blockSizeRangeMax=5): pass\n", "other")
+    requests = []
+
+    def respond(request):
+        user = json.loads(request.content)["messages"][1]["content"]
+        prompt, records = user.split("\nEvidence: ")
+        evidence = json.loads(records)
+        requests.append(evidence)
+        if len(requests) == 1:
+            assert len(evidence) == 3
+            return _reply(_VALID | {"answer": "read_config sets noiseScale and blockSizeRange."})
+        assert len(requests) == 2
+        assert "source_ids [1] together" in prompt
+        assert [(r["source_id"], r["content"]) for r in evidence] == [(1, target.content)]
+        answer = "read_config sets noiseScale to 0.1 and blockSizeRange to 5."
+        if unsupported_retry:
+            answer += " It also sets retryCount."
+        return _reply(_VALID | {"answer": answer})
+
+    with LocalChatModel(transport=httpx.MockTransport(respond)) as model:
+        result = model.answer("What are the defaults?", [wrong, target, distractor])
+    assert len(requests) == 2
+    if unsupported_retry:
+        assert result.abstained and not result.citations
+    else:
+        assert result.answer == "read_config sets noiseScale to 0.1 and blockSizeRange to 5."
+        assert [c.source_url for c in result.citations] == [target.source_url]
+
+
+@pytest.mark.parametrize(
+    "alternatives",
+    [
+        ["class GitHubFileExtra: pass\nAPI_TOKEN_SUFFIX = 1\n"],
+        ["class GitHubFile: pass\n", "API_TOKEN = 1\n"],
+        ["GitHubFile(API_TOKEN)\n", "return GitHubFile(API_TOKEN)\n"],
+        ["GitHubFile(API_TOKEN)\n" + "x" * 25_000 + "\n"],
+        ["githubfile(api_token)\n"],
+    ],
+)
+def test_no_unique_selected_excerpt_supporting_all_identifiers_abstains(alternatives):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return _reply(_VALID | {"answer": "GitHubFile takes API_TOKEN."})
+
+    chunks = [_chunk(), *[_chunk(text, str(i)) for i, text in enumerate(alternatives)]]
+    with LocalChatModel(transport=httpx.MockTransport(respond)) as model:
+        result = model.answer("What is used?", chunks)
+    assert result.abstained and not result.citations
+    assert len(requests) == 1
+
+
+def test_identifier_repair_never_replaces_required_pair():
+    pair = (_chunk(), _chunk("return version\n", "two"))
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return _reply(_VALID | {"answer": "It calls read_config.", "source_ids": [1, 2]})
+
+    with LocalChatModel(transport=httpx.MockTransport(respond)) as model:
+        result = model.answer(
+            "What is called?", [*pair, _chunk("read_config()\n", "other")], required_sources=pair,
+        )
+    assert result.abstained and not result.citations
+    assert len(requests) == 1
+
+
+def test_cited_identifiers_and_project_names_do_not_trigger_regeneration():
+    chunks = [
+        _chunk("def list_files(): pass\n", "Trading_Engine"),
+        _chunk("class GitHubFile: pass\nAPI_TOKEN = 1\n", "AskRepo"),
+    ]
+    answer = (
+        "Trading_Engine and AskRepo use list_files, GitHubFile and API_TOKEN. "
+        "The API references src/old_module.py and ExampleConfig.toml."
+    )
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return _reply(_VALID | {"answer": answer, "source_ids": [1, 2]})
+
+    with LocalChatModel(transport=httpx.MockTransport(respond)) as model:
+        result = model.answer("Which names appear?", chunks)
+    assert result.answer == answer and not result.abstained
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize(
     "name",
     ["qwen3:0.6b", "Qwen/Qwen3-0.6B-Q8_0.gguf", "qwen2.5-coder:3b", "other-local"],

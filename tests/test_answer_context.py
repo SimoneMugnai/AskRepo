@@ -8,7 +8,7 @@ from backend.retrieval import SearchIndex
 from backend.sources import SourceRecord, github_source_url
 
 
-def answer_context(tmp_path, monkeypatch, files, question):
+def answer_context(tmp_path, monkeypatch, files, question, response="Test response"):
     records = [SourceRecord(
         "org", "project", "a" * 40, path, "b" * 40,
         github_source_url("org", "project", "a" * 40, path),
@@ -30,11 +30,11 @@ def answer_context(tmp_path, monkeypatch, files, question):
             pass
 
         def answer(self, question, chunks, **options):
-            observed.update(chunks=chunks, options=options)
-            return AnswerResult("Test response", False, ())
+            observed.update(question=question, chunks=chunks, options=options)
+            return AnswerResult(response, False, ())
 
     monkeypatch.setattr(chat, "LocalChatModel", Model)
-    chat.answer_question(question, settings=replace(chat.ChatSettings(), index_path=database, mode="bm25"))
+    observed["result"] = chat.answer_question(question, settings=replace(chat.ChatSettings(), index_path=database, mode="bm25"))
     return observed
 
 
@@ -79,3 +79,15 @@ def test_neighboring_method_cannot_supply_a_required_return_type(tmp_path, monke
     ]
     result = answer_context(tmp_path, monkeypatch, files, "What metadata does fetch return?")
     assert not result["options"]
+
+
+def test_invented_caller_handler_is_withheld_and_caller_evidence_is_required(tmp_path, monkeypatch):
+    files = [
+        ("main.py", "def main():\n    client.fetch()\n", "python"),
+        ("client.py", "def fetch():\n    raise RuntimeError('failure')\n", "python"),
+    ]
+    observed = answer_context(tmp_path, monkeypatch, files, "What happens after an error in main.py fetch?",
+                              "The main.py script catches RuntimeError and prints an error.")
+    assert "main contains no explicit try/except" in observed["question"]
+    assert {item.source.path for item in observed["options"]["required_sources"]} == {"main.py"}
+    assert observed["result"].abstained and not observed["result"].citations

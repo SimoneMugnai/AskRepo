@@ -3,6 +3,7 @@
 import ast
 import re
 from dataclasses import replace
+from pathlib import PurePosixPath
 
 from backend.answers import AnswerResult, Citation
 from backend.chunking import SourceChunk
@@ -13,6 +14,60 @@ _METADATA_QUESTION = re.compile(
     r"(?: and where is (?:its|the) (?:structure|type|model) defined)?\??",
     re.IGNORECASE,
 )
+
+
+def exception_context(question: str, chunks: list[SourceChunk]) -> tuple[str, set[str]]:
+    """Annotate syntactic absence of handlers, without inferring dynamic call flow."""
+    if not re.search(r"\b(error|errors|exception|exceptions|failed|failure|catch)\b", question, re.I):
+        return "", set()
+    trees = {}
+    for chunk in chunks:
+        if chunk.source.language == "python":
+            trees.setdefault(chunk.source, _python_tree(chunk.source))
+    methods = {
+        node.name for tree in trees.values() if tree is not None
+        for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    notes, paths = [], set()
+    for source, tree in trees.items():
+        if tree is None:
+            continue
+        for function in tree.body:
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) or function.name != "main":
+                continue
+            if any(isinstance(node, (ast.Try, ast.TryStar)) for node in ast.walk(function)):
+                continue
+            calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)
+                     and isinstance(node.func, ast.Attribute) and node.func.attr in methods]
+            for call in calls[:3]:
+                notes.append(
+                    f"{source.path}: main calls {ast.unparse(call.func)} at line {call.lineno}; "
+                    "main contains no explicit try/except statement."
+                )
+                if not any(isinstance(node, (ast.Try, ast.TryStar)) for node in ast.walk(tree)):
+                    paths.add(source.path)
+    if not notes:
+        return "", set()
+    return "\nVerified static source facts (do not invent handlers):\n" + "\n".join(notes), paths
+
+
+def contradicts_handler_claim(answer: str, paths: set[str]) -> bool:
+    """Reject explicit claims that a verified handler-free caller catches errors."""
+    text = answer.replace("`", "")
+    for path in paths:
+        for name in {path, PurePosixPath(path).name, "main()", "CLI", "caller"}:
+            target = re.escape(name)
+            matches = re.finditer(
+                target + r"\s+(?:(?:script|module|function|then|also|will|itself|explicitly|directly)\s+){0,4}"
+                r"(?:catches|catch|handles|handle)\b"
+                r"|\b(?:caught|handled)\s+(?:in|by)\s+(?:the\s+)?" + target,
+                text, re.I,
+            )
+            for match in matches:
+                before = text[max(0, match.start() - 50):match.start()]
+                if not re.search(r"\b(?:not|never|without)(?:\s+\w+)?\s*$|n't\s*$|\bno\s+\w+\s+(?:is|are)\s*$", before, re.I):
+                    return True
+    return False
 
 
 def _named(node: ast.AST, name: str) -> bool:

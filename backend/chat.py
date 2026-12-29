@@ -10,9 +10,10 @@ from pathlib import Path
 
 from backend.answers import DEFAULT_CHAT_MODEL, DEFAULT_CHAT_URL, AnswerResult, Citation, LocalChatModel, runtime_value_refusal
 from backend.chunking import SourceChunk
-from backend.code_facts import metadata_answer
+from backend.code_facts import contradicts_handler_claim, exception_context, metadata_answer
 from backend.embeddings import DEFAULT_EMBEDDING_URL, DEFAULT_MODEL, LocalEmbedder
 from backend.retrieval import SEARCH_MODES, SearchIndex
+from backend.query_planning import comparison_questions
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,25 +135,33 @@ def _comparison_answer(
 ) -> AnswerResult:
     """Keep project evidence isolated and join supported answers without synthesis."""
     parts, citations = [], []
-    topic = question
-    for name in sorted(groups, key=len, reverse=True):
-        topic = re.sub(re.escape(name), "", topic, flags=re.I)
-        topic = re.sub(
-            r"(?<![\w-])" + re.escape(name.split("/", 1)[1]) + r"(?![\w-])", "", topic, flags=re.I,
+    questions = comparison_questions(question, list(groups))
+    if questions is None:
+        return AnswerResult(
+            "I could not safely split this comparison. Ask one specific question per repository, "
+            "or use 'How do A and B ...?' with the selected project names.", True, (),
         )
-    topic = re.sub(r"\b(compare|comparison|different|differences|versus|vs|both|respectively)\b", "", topic, flags=re.I)
-    topic = " ".join(topic.split())
     for repository, (chunks, required) in groups.items():
         scoped_question = (
-            f"Answer for {repository} only. Explain this project's purpose and concrete "
-            f"implementation relevant to this topic: {topic}\n"
-            "Describe only entities and behavior established in this repository's excerpts. "
-            "If the topic covers several entities, address only the ones this repository implements. "
-            "Do not discuss other repositories. If the requested facts are not established, abstain."
+            f"Answer for {repository} only. {questions[repository]}\n"
+            "Answer this specific question; do not add an unrelated project overview. "
+            "Do not discuss other repositories or claim efficiency without measured evidence. "
+            "If the requested facts are not established, abstain."
         )
+        if re.search(r"\b(configure|configuration|credentials|authenticate)\b", question, re.I):
+            scoped_question += " Include literal environment/header names, how credentials are passed, and explicit missing-setting behavior."
+        if re.search(r"\bprint\b", question, re.I):
+            scoped_question += " Cover every normal output statement, including any final count and the output formatting."
+        if re.search(r"\bgraphs?\b", question, re.I):
+            scoped_question += " State what graph nodes and relationships represent and how this supports its purpose."
+        notes, handler_free = exception_context(scoped_question, chunks)
+        scoped_question += notes
+        if handler_free and not required:
+            required = tuple(chunk for chunk in chunks if chunk.source.path in handler_free)
         result = model.answer(scoped_question, chunks, **({"required_sources": required} if required else {}))
         if (
             result.abstained or not result.citations
+            or contradicts_handler_claim(result.answer, handler_free)
             or any(cite.repository != repository for cite in result.citations)
             or any(re.search(
                 r"(?<![\w-])" + re.escape(other.split("/", 1)[1]) + r"(?![\w-])", result.answer, re.I,
@@ -222,6 +231,11 @@ def answer_question(
         if not set(requested) <= set(permitted):
             return AnswerResult("Select every repository named in the question before asking about it.", True, ())
         mentioned = requested
+        if len(mentioned) == 1 and re.match(r"\s*(how do|compare how|what does each of the)\b", question, re.I):
+            name = re.escape(mentioned[0].split("/", 1)[1])
+            plain = question.replace("`", "")
+            if re.search(rf"\b{name}\s+and\b|\band\s+(?:[\w-]+/)?{name}\b", plain, re.I):
+                return AnswerResult("I could not identify every project in this comparison. Name indexed repositories or ask separate questions.", True, ())
         if not mentioned and follow_up:
             mentioned = [
                 name for name in permitted
@@ -271,10 +285,21 @@ def answer_question(
             chunks, required = _context_with_dependencies(index, _behavior_sources(question, chunks), question)
     if not groups and (fact := metadata_answer(question, tuple(chunks))) is not None:
         return fact
+    if not groups:
+        notes, handler_free = exception_context(question, chunks)
+        model_question += notes
+        if handler_free and not required:
+            required = tuple(chunk for chunk in chunks if chunk.source.path in handler_free)
+        if re.search(r"\btests?\b", question, re.I) and re.search(r"\b(verify|check|assert)\b", question, re.I):
+            model_question += "\nDescribe the mock or injection setup and the actual assertions, not just the general test purpose. When the question connects the test to a CLI or caller, explain that connection using both files."
+        if re.search(r"\bscale\b", question, re.I) and any(chunk.source.language == "rust" for chunk in chunks):
+            model_question += "\nExplain each stored numeric component separately, identify which component is multiplied by the scale, and state the numeric conversions shown in code."
     with LocalChatModel(model=settings.chat_model, base_url=settings.chat_url) as model:
         if groups:
             return _comparison_answer(model, question, groups)
         result = model.answer(model_question, chunks, **({"required_sources": required} if required else {}))
+    if contradicts_handler_claim(result.answer, handler_free):
+        return AnswerResult("The indexed caller does not establish the exception handler described by the model.", True, ())
     return result
 
 

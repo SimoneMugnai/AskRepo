@@ -187,6 +187,21 @@ def _validate(response: httpx.Response, evidence: dict[int, SourceChunk]) -> Ans
         return _UNVERIFIED
 
 
+def _unsupported_identifiers(result: AnswerResult) -> set[str]:
+    """Check distinctive code names, excluding paths, prose and plain acronyms."""
+    identifiers = {
+        word for word in re.findall(
+            r"(?<![/\\])\b[A-Za-z_]\w*\b(?![/\\]|\.[A-Za-z0-9]+\b(?!\())",
+            _URL.sub("", result.answer),
+        )
+        if re.search(r"[a-z][A-Z]|[A-Za-z0-9]_+[A-Za-z0-9]", word)
+    }
+    for citation in result.citations:
+        identifiers.difference_update(re.findall(r"\w+", citation.quote))
+        identifiers.difference_update(re.findall(r"\w+", f"{citation.repository}/{citation.path}"))
+    return identifiers
+
+
 class LocalChatModel:
     """Generate a structured answer through a loopback OpenAI-compatible endpoint."""
 
@@ -294,4 +309,16 @@ class LocalChatModel:
             supplied = {url.rstrip(".,;)]") for url in _URL.findall(result.answer)}
             if not supplied or not supplied <= supported:
                 return _UNVERIFIED
+        if not result.abstained and (missing := _unsupported_identifiers(result)):
+            # A required source set cannot be replaced. This also bounds regeneration
+            # to one attempt, since the retry always has a required source.
+            if required_sources:
+                return _UNVERIFIED
+            candidates = [
+                chunk for chunk in selected.values()
+                if missing.issubset(re.findall(r"\w+", chunk.content))
+            ]
+            if len(candidates) != 1:
+                return _UNVERIFIED
+            return self.answer(question, candidates, required_sources=tuple(candidates))
         return result

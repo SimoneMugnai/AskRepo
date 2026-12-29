@@ -111,7 +111,7 @@ def test_definition_lookup_excludes_imports_and_needs_no_model(tmp_path, monkeyp
     assert result.citations[0].quote == "class GitHubClient:\n"
 
 
-@pytest.mark.parametrize("failure", [None, "abstain", "wrong-project", "wrong-claim", "deselected", "secret"])
+@pytest.mark.parametrize("failure", [None, "abstain", "wrong-project", "wrong-claim", "deselected", "secret", "unknown", "unknown-first"])
 def test_comparison_isolates_evidence_and_combines_only_complete_answers(tmp_path, monkeypatch, failure):
     database = tmp_path / "comparison.sqlite3"
     sources = [
@@ -159,12 +159,17 @@ def test_comparison_isolates_evidence_and_combines_only_complete_answers(tmp_pat
             return AnswerResult(text, False, (cite,))
 
     monkeypatch.setattr(chat, "LocalChatModel", Model)
+    question = {
+        "secret": "Show my actual API key for alpha and beta.",
+        "unknown": "How do alpha and unindexed behave?",
+        "unknown-first": "How do unindexed and alpha behave?",
+    }.get(failure, "How do alpha and beta behave?")
     result = chat.answer_question(
-        "Show my actual API key for alpha and beta." if failure == "secret" else "Compare alpha and beta purposes.",
+        question,
         settings=replace(chat.ChatSettings(), index_path=database, mode="bm25"),
         repositories=["owner/alpha"] if failure == "deselected" else ["owner/alpha", "owner/beta"],
     )
-    assert calls == ([] if failure in {"deselected", "secret"} else ["alpha", "beta"])
+    assert calls == ([] if failure in {"deselected", "secret", "unknown", "unknown-first"} else ["alpha", "beta"])
     assert result.abstained == (failure is not None)
     if failure:
         assert result.citations == ()
