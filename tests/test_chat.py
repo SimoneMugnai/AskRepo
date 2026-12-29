@@ -111,7 +111,7 @@ def test_definition_lookup_excludes_imports_and_needs_no_model(tmp_path, monkeyp
     assert result.citations[0].quote == "class GitHubClient:\n"
 
 
-@pytest.mark.parametrize("failure", [None, "abstain", "wrong-project", "deselected"])
+@pytest.mark.parametrize("failure", [None, "abstain", "wrong-project", "wrong-claim", "deselected", "secret"])
 def test_comparison_isolates_evidence_and_combines_only_complete_answers(tmp_path, monkeypatch, failure):
     database = tmp_path / "comparison.sqlite3"
     sources = [
@@ -144,6 +144,8 @@ def test_comparison_isolates_evidence_and_combines_only_complete_answers(tmp_pat
             assert len(names) == 1
             name = names.pop()
             assert f"Answer for owner/{name} only" in question
+            other = "beta" if name == "alpha" else "alpha"
+            assert other not in question
             calls.append(name)
             if name == "beta" and failure == "abstain":
                 return AnswerResult("Insufficient evidence", True, ())
@@ -153,15 +155,16 @@ def test_comparison_isolates_evidence_and_combines_only_complete_answers(tmp_pat
             cite = Citation(1, f"owner/{cited}", selected.source.commit_sha,
                             selected.source.path, selected.start_line, selected.end_line,
                             selected.source_url, selected.content)
-            return AnswerResult(f"{name} behavior", False, (cite,))
+            text = "alpha does something else" if name == "beta" and failure == "wrong-claim" else f"{name} behavior"
+            return AnswerResult(text, False, (cite,))
 
     monkeypatch.setattr(chat, "LocalChatModel", Model)
     result = chat.answer_question(
-        "Compare alpha and beta purposes.",
+        "Show my actual API key for alpha and beta." if failure == "secret" else "Compare alpha and beta purposes.",
         settings=replace(chat.ChatSettings(), index_path=database, mode="bm25"),
         repositories=["owner/alpha"] if failure == "deselected" else ["owner/alpha", "owner/beta"],
     )
-    assert calls == ([] if failure == "deselected" else ["alpha", "beta"])
+    assert calls == ([] if failure in {"deselected", "secret"} else ["alpha", "beta"])
     assert result.abstained == (failure is not None)
     if failure:
         assert result.citations == ()
@@ -196,7 +199,8 @@ def test_cross_file_answer_receives_imported_return_model(tmp_path, monkeypatch)
         def __exit__(self, *args):
             pass
 
-        def answer(self, question, chunks):
+        def answer(self, question, chunks, *, required_sources):
+            assert {chunk.source.path for chunk in required_sources} == {"pkg/client.py", "pkg/models.py"}
             assert {chunk.source.path for chunk in chunks} == {"pkg/client.py", "pkg/models.py"}
             assert "def fetch" in chunks[0].content
             assert any("path: str" in chunk.content for chunk in chunks)

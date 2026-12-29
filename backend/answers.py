@@ -36,10 +36,10 @@ _ANSWER_SCHEMA = {
     "type": "object",
     "properties": {
         "abstain": {"type": "boolean"},
-        "source_ids": {"type": "array", "items": {"type": "integer"}},
         "answer": {"type": "string"},
+        "source_ids": {"type": "array", "items": {"type": "integer"}},
     },
-    "required": ["abstain", "source_ids", "answer"],
+    "required": ["abstain", "answer", "source_ids"],
     "additionalProperties": False,
 }
 
@@ -85,7 +85,7 @@ def _asks_for_secret(question: str, history: str) -> bool:
     if not (_CREDENTIAL.search(text) or refers_back):
         return False
     if re.search(
-        r"\b(?:missing|unset|not set|variable (?:name|for)|name of|if|default|configure|"
+        r"\b(?:missing|unset|not set|variable (?:name|for)|name of|default|configure|"
         r"how to set|used for|purpose of)\b", text
     ):
         return False
@@ -96,6 +96,14 @@ def _asks_for_secret(question: str, history: str) -> bool:
             r"this (?:machine|laptop|computer|server|environment))\b", text
         )
     )
+
+
+def runtime_value_refusal(question: str) -> AnswerResult | None:
+    """Check the original user request before any routing prompt is added."""
+    history, _, current = question.rpartition("\nCurrent question: ")
+    if _asks_for_secret(current, history):
+        return AnswerResult("Repository excerpts cannot establish live credential values.", True, ())
+    return None
 
 
 def _deployment_urls(text: str) -> set[str]:
@@ -220,15 +228,27 @@ class LocalChatModel:
     def __exit__(self, *exc: object) -> None:
         self._client.close()
 
-    def answer(self, question: str, chunks: list[SourceChunk]) -> AnswerResult:
+    def answer(
+        self, question: str, chunks: list[SourceChunk], *,
+        required_sources: tuple[SourceChunk, ...] = (),
+    ) -> AnswerResult:
         history, _, current = question.rpartition("\nCurrent question: ")
-        if _asks_for_secret(current, history):
-            return AnswerResult("Repository excerpts cannot establish live credential values.", True, ())
+        if refusal := runtime_value_refusal(question):
+            return refusal
         qwen3 = bool(re.search(r"(?:^|[/\\])qwen3(?:$|[-:_])", self.model, re.I))
         small_model = qwen3 and "0.6" in self.model
         records, selected = _evidence(chunks, max_chars=12_000 if small_model else None)
         if not selected or not question.strip():
             return _INSUFFICIENT
+        required = {chunk.source_url for chunk in required_sources}
+        required_ids = {number for number, chunk in selected.items() if chunk.source_url in required}
+        if required != {selected[number].source_url for number in required_ids}:
+            return _INSUFFICIENT
+        requirement = (
+            f"\nThis question requires source_ids {sorted(required_ids)} together. "
+            "They establish distinct parts of the answer. Cite all of them or abstain."
+            if required_ids else ""
+        )
         deployment_request = _DEPLOYMENT.search(current) and re.search(
             r"\b(?:url|address|link|website|domain|endpoint)\b", current, re.I
         )
@@ -238,7 +258,7 @@ class LocalChatModel:
             "model": self.model,
             "messages": [
                 {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": f"Question: {question}\nEvidence: {records}"},
+                {"role": "user", "content": f"Question: {question}{requirement}\nEvidence: {records}"},
             ],
             "response_format": {
                 "type": "json_schema",
@@ -267,6 +287,8 @@ class LocalChatModel:
                 "Check the local model and structured output support."
             )
         result = _validate(response, selected)
+        if not result.abstained and not required_ids <= {cite.source_id for cite in result.citations}:
+            return _UNVERIFIED
         if deployment_request and not result.abstained:
             supported = {url for c in result.citations for url in _deployment_urls(c.quote)}
             supplied = {url.rstrip(".,;)]") for url in _URL.findall(result.answer)}

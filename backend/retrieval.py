@@ -265,7 +265,9 @@ class SearchIndex:
                     )
         return matches
 
-    def related_chunks(self, chunks: Iterable[SourceChunk], limit: int = 4) -> list[SourceChunk]:
+    def related_chunks(
+        self, chunks: Iterable[SourceChunk], limit: int = 4, *, symbols: set[str] | None = None,
+    ) -> list[SourceChunk]:
         """Find local definitions and declared entrypoints at the selected revisions."""
         selected = list(chunks)
         if limit <= 0 or not selected:
@@ -283,7 +285,7 @@ class SearchIndex:
             if source.path not in files:
                 continue
             candidates = (
-                _python_dependencies(chunk, files) if source.language == "python"
+                _python_dependencies(chunk, files, symbols) if source.language == "python"
                 else _cargo_dependencies(source, files)
             )
             for candidate in candidates:
@@ -362,7 +364,9 @@ def _python_tree(source: SourceRecord) -> ast.Module | None:
         return None
 
 
-def _python_dependencies(chunk: SourceChunk, files: dict[str, SourceRecord]) -> Iterable[SourceChunk]:
+def _python_dependencies(
+    chunk: SourceChunk, files: dict[str, SourceRecord], symbols: set[str] | None,
+) -> Iterable[SourceChunk]:
     source = chunk.source
     tree = _python_tree(source)
     if tree is None:
@@ -383,6 +387,8 @@ def _python_dependencies(chunk: SourceChunk, files: dict[str, SourceRecord]) -> 
 
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.returns:
+            continue
+        if symbols is not None and node.name not in symbols:
             continue
         if not chunk.start_line <= node.lineno <= chunk.end_line:
             continue

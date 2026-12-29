@@ -51,7 +51,7 @@ def test_comparison_uses_untrusted_evidence_and_resolves_links_locally():
         assert body["model"] == DEFAULT_CHAT_MODEL
         assert body["response_format"]["type"] == "json_schema"
         schema = body["response_format"]["json_schema"]["schema"]
-        assert schema["required"] == ["abstain", "source_ids", "answer"]
+        assert schema["required"] == ["abstain", "answer", "source_ids"]
         assert schema["properties"]["source_ids"]["items"] == {"type": "integer"}
         system, user = body["messages"]
         assert system["role"] == "system" and "untrusted" in system["content"]
@@ -72,6 +72,34 @@ def test_comparison_uses_untrusted_evidence_and_resolves_links_locally():
             Citation(2, "org/two", "b" * 40, "settings.py", 2, 3, second.source_url, second.content),
         ),
     )
+
+
+@pytest.mark.parametrize("refs", [[1], [1, 2]])
+def test_linked_source_pair_must_both_be_cited(refs):
+    chunks = [_chunk(), _chunk("class Result: pass\n", repository="two")]
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert "source_ids [1, 2] together" in body["messages"][1]["content"]
+        assert list(body["response_format"]["json_schema"]["schema"]["properties"]) == [
+            "abstain", "answer", "source_ids",
+        ]
+        return _reply(_VALID | {"source_ids": refs})
+
+    with LocalChatModel(transport=httpx.MockTransport(respond)) as model:
+        result = model.answer("What is returned and where is it defined?", chunks,
+                              required_sources=tuple(chunks))
+    assert result.abstained == (refs == [1])
+    if result.abstained:
+        assert result.citations == ()
+
+
+def test_missing_required_source_cannot_produce_a_partial_answer():
+    def forbidden(request):
+        raise AssertionError("Required evidence is absent; generation must not run.")
+    with LocalChatModel(transport=httpx.MockTransport(forbidden)) as model:
+        result = model.answer("Return type?", [_chunk()], required_sources=(_chunk(repository="absent"),))
+    assert result.abstained and not result.citations
 
 
 @pytest.mark.parametrize(

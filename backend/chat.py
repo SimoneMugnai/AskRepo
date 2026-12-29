@@ -8,7 +8,7 @@ from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from backend.answers import DEFAULT_CHAT_MODEL, DEFAULT_CHAT_URL, AnswerResult, Citation, LocalChatModel
+from backend.answers import DEFAULT_CHAT_MODEL, DEFAULT_CHAT_URL, AnswerResult, Citation, LocalChatModel, runtime_value_refusal
 from backend.chunking import SourceChunk
 from backend.embeddings import DEFAULT_EMBEDDING_URL, DEFAULT_MODEL, LocalEmbedder
 from backend.retrieval import SEARCH_MODES, SearchIndex
@@ -56,12 +56,41 @@ def _answer_context(chunks: list[SourceChunk]) -> list[SourceChunk]:
     return list(unique.values())
 
 
-def _context_with_dependencies(index: SearchIndex, chunks: list[SourceChunk]) -> list[SourceChunk]:
+def _context_with_dependencies(
+    index: SearchIndex, chunks: list[SourceChunk], question: str,
+) -> tuple[list[SourceChunk], tuple[SourceChunk, ...]]:
     primary = _answer_context(chunks)
     if not primary:
-        return []
+        return [], ()
+    if re.search(r"\b(stages|steps|phases|workflow|sequence)\b", question, re.I):
+        source = primary[0].source
+        if source.language == "markdown":
+            passages, start, block = [], 1, []
+            for number, line in enumerate([*source.content.splitlines(keepends=True), "\n"], 1):
+                if line.strip():
+                    if not block:
+                        start = number
+                    block.append(line)
+                elif block:
+                    text = "".join(block)
+                    if len(text) <= 6000 and all(re.search(
+                        rf"\b{ordinal} (?:stage|step|phase)\b", text, re.I
+                    ) for ordinal in ("first", "second")):
+                        passages.append(SourceChunk(source, start, number - 1, text, ""))
+                    block = []
+            if len(passages) == 1:
+                return passages, ()
     # Keep the caller first and class spans narrow so dependencies cannot displace it.
     related = index.related_chunks(chunks[:3])
+    coupled = re.search(
+        r"\bmetadata\b.*\breturn\b|\breturns?\b.*\b(structure|defined)\b"
+        r"|\bentry[ -]?point\b.*\b(do|does|behavior)\b", question, re.I,
+    )
+    symbols = set(re.findall(r"[A-Za-z_]\w*", question))
+    direct = [item for item in index.related_chunks(chunks[:1], symbols=symbols) if item.source != primary[0].source]
+    if coupled and len(direct) == 1:
+        pair = [primary[0], direct[0]]
+        return pair, tuple(pair)
     ordered = [primary[0], *related, *primary[1:]]
     selected = []
     for candidate in ordered:
@@ -71,22 +100,62 @@ def _context_with_dependencies(index: SearchIndex, chunks: list[SourceChunk]) ->
             for previous in selected
         ):
             selected.append(candidate)
-    return selected
+    return selected, ()
 
 
-def _comparison_answer(model: LocalChatModel, question: str, groups: dict[str, list[SourceChunk]]) -> AnswerResult:
+def _behavior_sources(question: str, chunks: list[SourceChunk]) -> list[SourceChunk]:
+    """A dependency declaration alone cannot identify implemented project behavior."""
+    if not chunks or not re.search(r"\bwhich (?:project|repository|repo)\b", question, re.I):
+        return chunks
+    primary = chunks[0].source
+    if primary.language not in {"toml", "yaml", "json"}:
+        return chunks
+    def words(text):
+        return {word.rstrip("s") for word in re.findall(r"\w+", text.casefold()) if len(word) > 2}
+    terms = words(question) - {"which", "project", "repository", "repo", "the", "and", "use", "for", "doe"}
+    def score(source):
+        return len(terms & words(source.content))
+    candidates = [chunk for chunk in chunks if (
+        chunk.source.owner, chunk.source.repository, chunk.source.commit_sha
+    ) == (primary.owner, primary.repository, primary.commit_sha)
+        and chunk.source.language in {"python", "rust", "r", "markdown"}
+        and len(chunk.source.content) <= 6000]
+    if candidates:
+        best = max(candidates, key=lambda chunk: score(chunk.source))
+        if score(best.source) >= 2 and score(best.source) > score(primary):
+            return [best, *chunks]
+    return chunks
+
+
+def _comparison_answer(
+    model: LocalChatModel, question: str,
+    groups: dict[str, tuple[list[SourceChunk], tuple[SourceChunk, ...]]],
+) -> AnswerResult:
     """Keep project evidence isolated and join supported answers without synthesis."""
     parts, citations = [], []
-    for repository, chunks in groups.items():
-        scoped_question = (
-            f"Answer for {repository} only. Describe this project's purpose and concrete "
-            "behavior relevant to the question below. Do not compare or make claims about "
-            f"other repositories.\nQuestion: {question}"
+    topic = question
+    for name in sorted(groups, key=len, reverse=True):
+        topic = re.sub(re.escape(name), "", topic, flags=re.I)
+        topic = re.sub(
+            r"(?<![\w-])" + re.escape(name.split("/", 1)[1]) + r"(?![\w-])", "", topic, flags=re.I,
         )
-        result = model.answer(scoped_question, chunks)
+    topic = re.sub(r"\b(compare|comparison|different|differences|versus|vs|both|respectively)\b", "", topic, flags=re.I)
+    topic = " ".join(topic.split())
+    for repository, (chunks, required) in groups.items():
+        scoped_question = (
+            f"Answer for {repository} only. Explain this project's purpose and concrete "
+            f"implementation relevant to this topic: {topic}\n"
+            "Describe only entities and behavior established in this repository's excerpts. "
+            "If the topic covers several entities, address only the ones this repository implements. "
+            "Do not discuss other repositories. If the requested facts are not established, abstain."
+        )
+        result = model.answer(scoped_question, chunks, **({"required_sources": required} if required else {}))
         if (
             result.abstained or not result.citations
             or any(cite.repository != repository for cite in result.citations)
+            or any(re.search(
+                r"(?<![\w-])" + re.escape(other.split("/", 1)[1]) + r"(?![\w-])", result.answer, re.I,
+            ) for other in groups if other != repository)
         ):
             return AnswerResult(
                 "The available evidence does not establish an answer for every requested repository.",
@@ -135,6 +204,8 @@ def answer_question(
             f"Previous conversation (context only): {json.dumps(recent)}\n"
             f"Current question: {question}"
         )
+    if refusal := runtime_value_refusal(model_question):
+        return refusal
     embedding = (
         nullcontext() if settings.mode == "bm25"
         else LocalEmbedder(model=settings.embedding_model, base_url=settings.embedding_url)
@@ -186,7 +257,7 @@ def answer_question(
             for repository in sorted(scope):
                 ranked = index.search(search_query, mode=settings.mode, limit=6, repositories=[repository])
                 context = [*index.overview_chunks([repository]), *ranked]
-                groups[repository] = _context_with_dependencies(index, context)
+                groups[repository] = _context_with_dependencies(index, context, question)
         chunks = [] if separate else index.search(
             search_query, mode=settings.mode, limit=10, repositories=scope
         )
@@ -196,11 +267,11 @@ def answer_question(
             unique = {chunk.source_url: chunk for chunk in [*balanced, *chunks]}
             chunks = list(unique.values())[:max(10, len(balanced))]
         if not separate:
-            chunks = _context_with_dependencies(index, chunks)
+            chunks, required = _context_with_dependencies(index, _behavior_sources(question, chunks), question)
     with LocalChatModel(model=settings.chat_model, base_url=settings.chat_url) as model:
         if groups:
-            return _comparison_answer(model, model_question, groups)
-        result = model.answer(model_question, chunks)
+            return _comparison_answer(model, question, groups)
+        result = model.answer(model_question, chunks, **({"required_sources": required} if required else {}))
     return result
 
 
