@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import math
 import os
@@ -234,7 +235,7 @@ class SearchIndex:
                 chunk.source.path.casefold() != "readme.md",
                 Path(chunk.source.path).name not in {"main.py", "main.rs"},
                 chunk.source.language not in {"markdown", "python", "rust", "r", "jupyter"},
-                chunk.source.path, chunk.start_line,
+                chunk.source.path, len(chunk.content.strip()) < 100, chunk.start_line,
             ),
         )
         chosen = {}
@@ -243,6 +244,25 @@ class SearchIndex:
             if name in selected:
                 chosen.setdefault(name, chunk)
         return [chosen[name] for name in sorted(chosen)]
+
+    def definitions(self, symbol: str, repositories: list[str]) -> list[SourceChunk]:
+        """Locate Python definitions while excluding imports and call sites."""
+        selected = set(repositories)
+        matches = []
+        for source in self._sources:
+            if source.language != "python" or f"{source.owner}/{source.repository}" not in selected:
+                continue
+            try:
+                tree = ast.parse(source.content)
+            except (SyntaxError, RecursionError):
+                continue
+            lines = source.content.splitlines(keepends=True)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == symbol:
+                    matches.append(
+                        SourceChunk(source, node.lineno, node.lineno, lines[node.lineno - 1], symbol)
+                    )
+        return matches
 
     def search(
         self, question: str, *, mode: str = "bm25", limit: int = 8,

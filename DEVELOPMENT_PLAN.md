@@ -2,7 +2,7 @@
 
 ## Goal
 
-Build a local chatbot that answers questions about the structure and purpose of selected GitHub repositories. Answers should point to the files they use. Start with one public repository and a small end-to-end version, then add support for a portfolio of repositories.
+Build a local chatbot that answers questions about the structure and purpose of selected public GitHub repositories. Answers should point to the pinned source files they use. The current application supports a portfolio of repositories.
 
 RAG means finding relevant pieces of repository content first and giving them to a language model as context for its answer.
 
@@ -12,11 +12,13 @@ RAG means finding relevant pieces of repository content first and giving them to
 - The potential corpus includes first-party tests. A small, manually reviewed JSON question set is pinned to a known AskRepo commit.
 - The GitHub Actions workflow installs locked dependencies and runs focused and full pytest suites using mocked API responses.
 - Phase 2 now supports citable chunks, local Nomic embeddings, exact cosine search, BM25, and reciprocal rank fusion. SQLite saves the chunks, vectors, keyword index, and pinned source metadata for later searches.
-- Grounded answer generation and the chat interface are the remaining steps for the first local chatbot. The larger evaluation set and portfolio features follow after that slice works.
+- Local answer generation, FastAPI, Streamlit chat, repository filtering, and short follow-up history are implemented. The saved portfolio contains seven original public repositories, 107 supported files, and 384 chunks; public forks are excluded by default.
+- Fifteen portfolio fixtures cover lookup, behavior, configuration, cross-file, cross-repository, and abstention cases. Raw retrieval finds an expected source for 10/13 answerable questions with BM25, 11/13 with dense search, and 12/13 with hybrid search at top 10. These are source-hit metrics, not factual-answer scores.
+- Real answer review remains necessary: the 3B baseline produced incomplete and incorrect explanations despite valid source references. The optional 600M model also makes factual errors and is not the quality default. Small complete source files are now expanded as answer context; explicit Python definition lookups use AST rather than model guesses.
 
 ## Architecture and approach
 
-The diagram describes three parts: an offline ingestion pipeline that reads and indexes sources; an online query pipeline that retrieves context and generates an answer; and an evaluation pipeline that measures answer quality. It proposes Ollama, Qdrant, LangChain, FastAPI, Streamlit and Ragas, with hybrid search, parent/child chunks and optional reranking. Treat those as the target design; prove a simple version first and add complexity when evaluation shows value.
+The implementation has an offline ingestion pipeline, an online retrieval and answer pipeline, and an evaluation runner using the same chat path. SQLite stores pinned source text, FTS5 keyword indexes, and local embedding vectors. Exact cosine search and reciprocal rank fusion are sufficient for the current corpus. Local Ollama or cached llama.cpp serves models; FastAPI and Streamlit provide chat. Qdrant, LangChain, GraphRAG and Ragas are not required dependencies. Add a graph or vector service only when measured retrieval quality or corpus size justifies the cost.
 
 ## Working together
 
