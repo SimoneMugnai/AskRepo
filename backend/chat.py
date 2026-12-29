@@ -5,7 +5,7 @@ import json
 import os
 import re
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from backend.answers import DEFAULT_CHAT_MODEL, DEFAULT_CHAT_URL, AnswerResult, Citation, LocalChatModel
@@ -56,6 +56,51 @@ def _answer_context(chunks: list[SourceChunk]) -> list[SourceChunk]:
     return list(unique.values())
 
 
+def _context_with_dependencies(index: SearchIndex, chunks: list[SourceChunk]) -> list[SourceChunk]:
+    primary = _answer_context(chunks)
+    if not primary:
+        return []
+    # Keep the caller first and class spans narrow so dependencies cannot displace it.
+    related = index.related_chunks(chunks[:3])
+    ordered = [primary[0], *related, *primary[1:]]
+    selected = []
+    for candidate in ordered:
+        if not any(
+            previous.source == candidate.source
+            and previous.start_line <= candidate.start_line <= candidate.end_line <= previous.end_line
+            for previous in selected
+        ):
+            selected.append(candidate)
+    return selected
+
+
+def _comparison_answer(model: LocalChatModel, question: str, groups: dict[str, list[SourceChunk]]) -> AnswerResult:
+    """Keep project evidence isolated and join supported answers without synthesis."""
+    parts, citations = [], []
+    for repository, chunks in groups.items():
+        scoped_question = (
+            f"Answer for {repository} only. Describe this project's purpose and concrete "
+            "behavior relevant to the question below. Do not compare or make claims about "
+            f"other repositories.\nQuestion: {question}"
+        )
+        result = model.answer(scoped_question, chunks)
+        if (
+            result.abstained or not result.citations
+            or any(cite.repository != repository for cite in result.citations)
+        ):
+            return AnswerResult(
+                "The available evidence does not establish an answer for every requested repository.",
+                True, (),
+            )
+        parts.append(f"{repository}:\n{result.answer}")
+        offset = len(citations)
+        citations.extend(
+            replace(cite, source_id=offset + number)
+            for number, cite in enumerate(result.citations, start=1)
+        )
+    return AnswerResult("\n\n".join(parts), False, tuple(citations))
+
+
 def answer_question(
     question: str, *, settings: ChatSettings, repositories: list[str] | None = None,
     history: list[dict] | None = None,
@@ -65,8 +110,9 @@ def answer_question(
     if settings.mode not in SEARCH_MODES:
         raise ValueError("Choose bm25, dense, or hybrid search.")
     comparison = bool(re.search(
-        r"\b(compare|comparison|different|differences|versus|vs|both)\b", question, re.I
+        r"\b(compare|comparison|different|differences|versus|vs)\b", question, re.I
     ))
+    project_comparison = comparison and bool(re.search(r"\b(projects|repos|repositories)\b", question, re.I))
     recent = (history or [])[-4:]
     if any(
         not isinstance(turn, dict) or turn.get("role") not in {"user", "assistant"}
@@ -98,9 +144,12 @@ def answer_question(
         if repositories is not None and (not repositories or not set(repositories) <= available):
             raise ValueError("Select repositories present in the index.")
         permitted = sorted(repositories or available)
-        mentioned = [
-            name for name in permitted if name.split("/", 1)[1].casefold() in question.casefold()
-        ]
+        requested = [name for name in sorted(available) if re.search(
+            r"(?<![\w-])" + re.escape(name.split("/", 1)[1]) + r"(?![\w-])", question, re.I
+        )]
+        if not set(requested) <= set(permitted):
+            return AnswerResult("Select every repository named in the question before asking about it.", True, ())
+        mentioned = requested
         if not mentioned and follow_up:
             mentioned = [
                 name for name in permitted
@@ -127,44 +176,31 @@ def answer_question(
                 )
                 locations = ", ".join(f"{cite.repository}/{cite.path}" for cite in citations)
                 return AnswerResult(f"{symbol} is defined in {locations}.", False, citations)
-        chunks = index.search(
+        separate = len(mentioned) > 1 or (
+            project_comparison and not mentioned and scope is not None and len(scope) > 1
+        )
+        groups = {}
+        if separate:
+            if len(scope) > 3:
+                return AnswerResult("Select up to three repositories for a detailed comparison.", True, ())
+            for repository in sorted(scope):
+                ranked = index.search(search_query, mode=settings.mode, limit=6, repositories=[repository])
+                context = [*index.overview_chunks([repository]), *ranked]
+                groups[repository] = _context_with_dependencies(index, context)
+        chunks = [] if separate else index.search(
             search_query, mode=settings.mode, limit=10, repositories=scope
         )
         overview = not mentioned and overview_question
-        if overview:
+        if overview and not separate:
             balanced = index.overview_chunks(permitted)
             unique = {chunk.source_url: chunk for chunk in [*balanced, *chunks]}
             chunks = list(unique.values())[:max(10, len(balanced))]
-        elif (
-            scope is not None and 1 < len(scope) <= 3
-            and (comparison or len(mentioned) > 1)
-        ):
-            # Keep each selected project represented when a question compares a few repositories.
-            scoped = [
-                index.search(search_query, mode=settings.mode, limit=2, repositories=[name])
-                for name in scope
-            ]
-            balanced = [
-                group[rank] for rank in range(2) for group in scoped if rank < len(group)
-            ]
-            balanced = [*index.overview_chunks(scope), *balanced]
-            unique = {}
-            for chunk in [*balanced, *chunks]:
-                unique.setdefault(chunk.source_url, chunk)
-            chunks = list(unique.values())[:10]
-    chunks = _answer_context(chunks)
+        if not separate:
+            chunks = _context_with_dependencies(index, chunks)
     with LocalChatModel(model=settings.chat_model, base_url=settings.chat_url) as model:
+        if groups:
+            return _comparison_answer(model, model_question, groups)
         result = model.answer(model_question, chunks)
-    required = set()
-    if len(mentioned) > 1:
-        required = set(mentioned)
-    elif comparison:
-        required = set(scope or [])
-    if not result.abstained and required and not required <= {cite.repository for cite in result.citations}:
-        return AnswerResult(
-            "The available evidence does not establish an answer for every requested repository.",
-            True, (),
-        )
     return result
 
 

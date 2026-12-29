@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from backend import chat
-from backend.answers import AnswerResult
+from backend.answers import AnswerResult, Citation
 from backend.retrieval import SearchIndex
 from backend.sources import SourceRecord, github_source_url
 
@@ -17,6 +17,8 @@ from backend.sources import SourceRecord, github_source_url
         ("What is Desk2Graph?", "Which database does it use?", "Desk2Graph"),
         ("What is Desk2Graph?", "What is AskRepo?", "AskRepo"),
         ("What is AskRepo?", "What projects are in this portfolio?", "both"),
+        ("What is AskRepo?", "Which project uses both Neo4j and a filesystem?", "Desk2Graph"),
+        ("What is AskRepo?", "What are the different ways to use Neo4j?", "Desk2Graph"),
     ],
 )
 def test_chat_uses_current_topic_and_keeps_genuine_followups(tmp_path, monkeypatch, previous, question, expected):
@@ -107,3 +109,101 @@ def test_definition_lookup_excludes_imports_and_needs_no_model(tmp_path, monkeyp
     assert len(result.citations) == 1
     assert result.citations[0].path == "client.py"
     assert result.citations[0].quote == "class GitHubClient:\n"
+
+
+@pytest.mark.parametrize("failure", [None, "abstain", "wrong-project", "deselected"])
+def test_comparison_isolates_evidence_and_combines_only_complete_answers(tmp_path, monkeypatch, failure):
+    database = tmp_path / "comparison.sqlite3"
+    sources = [
+        SourceRecord(
+            "owner", name, commit * 40, "README.md", "f" * 40,
+            github_source_url("owner", name, commit * 40, "README.md"),
+            text, "markdown", len(text.encode()), 1,
+        )
+        for name, commit, text in [
+            ("alpha", "a", "Alpha stores filesystem paths.\n"),
+            ("beta", "b", "Beta predicts time series.\n"),
+        ]
+    ]
+    with SearchIndex(sources) as index:
+        index.save(database)
+    calls = []
+
+    class Model:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def answer(self, question, chunks):
+            names = {chunk.source.repository for chunk in chunks}
+            assert len(names) == 1
+            name = names.pop()
+            assert f"Answer for owner/{name} only" in question
+            calls.append(name)
+            if name == "beta" and failure == "abstain":
+                return AnswerResult("Insufficient evidence", True, ())
+            selected = chunks[0]
+            cited = "alpha" if name == "beta" and failure == "wrong-project" else name
+            # Each independent response restarts source IDs at 1.
+            cite = Citation(1, f"owner/{cited}", selected.source.commit_sha,
+                            selected.source.path, selected.start_line, selected.end_line,
+                            selected.source_url, selected.content)
+            return AnswerResult(f"{name} behavior", False, (cite,))
+
+    monkeypatch.setattr(chat, "LocalChatModel", Model)
+    result = chat.answer_question(
+        "Compare alpha and beta purposes.",
+        settings=replace(chat.ChatSettings(), index_path=database, mode="bm25"),
+        repositories=["owner/alpha"] if failure == "deselected" else ["owner/alpha", "owner/beta"],
+    )
+    assert calls == ([] if failure == "deselected" else ["alpha", "beta"])
+    assert result.abstained == (failure is not None)
+    if failure:
+        assert result.citations == ()
+        assert "alpha behavior" not in result.answer
+    else:
+        assert result.answer == "owner/alpha:\nalpha behavior\n\nowner/beta:\nbeta behavior"
+        assert [cite.source_id for cite in result.citations] == [1, 2]
+        assert [cite.commit_sha for cite in result.citations] == ["a" * 40, "b" * 40]
+
+
+def test_cross_file_answer_receives_imported_return_model(tmp_path, monkeypatch):
+    database = tmp_path / "cross-file.sqlite3"
+    files = [
+        ("pkg/client.py", "from .models import Result\n\ndef fetch() -> list[Result]:\n    return []\n"),
+        ("pkg/models.py", "# unrelated preamble\n" * 250 + "class Result:\n    path: str\n    length: int\n"),
+    ]
+    records = [SourceRecord(
+        "owner", "project", "a" * 40, path, "b" * 40,
+        github_source_url("owner", "project", "a" * 40, path),
+        text, "python", len(text.encode()), len(text.splitlines()),
+    ) for path, text in files]
+    with SearchIndex(records) as index:
+        index.save(database)
+
+    class Model:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def answer(self, question, chunks):
+            assert {chunk.source.path for chunk in chunks} == {"pkg/client.py", "pkg/models.py"}
+            assert "def fetch" in chunks[0].content
+            assert any("path: str" in chunk.content for chunk in chunks)
+            assert len(chunks[1].content) < 1000  # Keep the dependency declaration narrow.
+            return AnswerResult("Result contains path and length.", False, ())
+
+    monkeypatch.setattr(chat, "LocalChatModel", Model)
+    result = chat.answer_question("What metadata does fetch return?",
+                                settings=replace(chat.ChatSettings(), index_path=database, mode="bm25"))
+    assert not result.abstained

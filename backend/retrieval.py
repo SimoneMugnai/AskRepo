@@ -10,11 +10,12 @@ import os
 import re
 import sqlite3
 import tempfile
+import tomllib
 from collections.abc import Iterable
 from contextlib import closing, nullcontext
 from dataclasses import asdict
 from math import sumprod
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from backend.chunking import SourceChunk, chunk_source
 from backend.embeddings import DEFAULT_EMBEDDING_URL, DEFAULT_MODEL, EmbeddingError, LocalEmbedder
@@ -264,6 +265,36 @@ class SearchIndex:
                     )
         return matches
 
+    def related_chunks(self, chunks: Iterable[SourceChunk], limit: int = 4) -> list[SourceChunk]:
+        """Find local definitions and declared entrypoints at the selected revisions."""
+        selected = list(chunks)
+        if limit <= 0 or not selected:
+            return []
+        by_revision = {}
+        for source in self._sources:
+            revision = (source.owner, source.repository, source.commit_sha)
+            by_revision.setdefault(revision, {})[source.path] = source
+
+        seen = set()
+        related = []
+        for chunk in selected:
+            source = chunk.source
+            files = by_revision.get((source.owner, source.repository, source.commit_sha), {})
+            if source.path not in files:
+                continue
+            candidates = (
+                _python_dependencies(chunk, files) if source.language == "python"
+                else _cargo_dependencies(source, files)
+            )
+            for candidate in candidates:
+                key = (candidate.source, candidate.start_line, candidate.end_line)
+                if key not in seen:
+                    related.append(candidate)
+                    seen.add(key)
+                    if len(related) >= limit:
+                        return related
+        return related
+
     def search(
         self, question: str, *, mode: str = "bm25", limit: int = 8,
         repositories: list[str] | None = None,
@@ -322,6 +353,119 @@ class SearchIndex:
         # The adapter normalizes both vectors, so their dot product is cosine similarity.
         scores = [sumprod(query, vector) for vector in self._vectors]
         return sorted(range(len(scores)), key=lambda index: (-scores[index], index))
+
+
+def _python_tree(source: SourceRecord) -> ast.Module | None:
+    try:
+        return ast.parse(source.content)
+    except (SyntaxError, RecursionError):
+        return None
+
+
+def _python_dependencies(chunk: SourceChunk, files: dict[str, SourceRecord]) -> Iterable[SourceChunk]:
+    source = chunk.source
+    tree = _python_tree(source)
+    if tree is None:
+        return
+    package = PurePosixPath(source.path).parent.parts
+    imports = {}
+    modules = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.level <= len(package):
+            prefix = package[: len(package) + 1 - node.level] if node.level else ()
+            module = (*prefix, *node.module.split(".")) if node.module else prefix
+            for alias in node.names:
+                imports[alias.asname or alias.name] = (module, alias.name, bool(node.level))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                module = tuple(alias.name.split("."))
+                modules[alias.asname or alias.name] = module
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.returns:
+            continue
+        if not chunk.start_line <= node.lineno <= chunk.end_line:
+            continue
+        annotation = node.returns
+        if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+            try:
+                annotation = ast.parse(annotation.value, mode="eval").body
+            except (SyntaxError, RecursionError):
+                continue
+        for reference in ast.walk(annotation):
+            if isinstance(reference, ast.Name):
+                module, name, relative = imports.get(reference.id, (None, reference.id, False))
+            elif isinstance(reference, ast.Attribute):
+                root = reference.value
+                parts = []
+                while isinstance(root, ast.Attribute):
+                    parts.append(root.attr)
+                    root = root.value
+                if not isinstance(root, ast.Name):
+                    continue
+                qualifier = ".".join([root.id, *reversed(parts)])
+                if qualifier in modules:
+                    module, name, relative = modules[qualifier], reference.attr, False
+                elif qualifier in imports:
+                    parent, child, relative = imports[qualifier]
+                    module, name = (*parent, child), reference.attr
+                else:
+                    continue
+            else:
+                continue
+            target, target_tree = source, tree
+            if module is not None:
+                paths = ["/".join(module) + ".py", "/".join((*module, "__init__.py"))]
+                if not relative:
+                    paths += [f"src/{path}" for path in paths]
+                target = next((files[path] for path in paths if path in files), None)
+                if target is None:
+                    continue
+                target_tree = _python_tree(target)
+                if target_tree is None:
+                    continue
+            for definition in target_tree.body:
+                if isinstance(definition, ast.ClassDef) and definition.name == name:
+                    start = min((item.lineno for item in definition.decorator_list), default=definition.lineno)
+                    end = definition.end_lineno
+                    content = "".join(target.content.splitlines(keepends=True)[start - 1:end])
+                    if len(content) <= 6000:
+                        yield SourceChunk(target, start, end, content, name)
+
+
+def _cargo_dependencies(source: SourceRecord, files: dict[str, SourceRecord]) -> Iterable[SourceChunk]:
+    path = PurePosixPath(source.path)
+    if path.name != "Cargo.toml" and path.suffix != ".rs":
+        return
+    manifests = [source] if path.name == "Cargo.toml" else sorted(
+        (file for name, file in files.items() if PurePosixPath(name).name == "Cargo.toml"),
+        key=lambda file: file.path,
+    )
+    for manifest in manifests:
+        try:
+            bins = tomllib.loads(manifest.content).get("bin", [])
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(bins, list):
+            continue
+        for entry in bins:
+            declared = entry.get("path") if isinstance(entry, dict) else None
+            if not isinstance(declared, str):
+                continue
+            entrypoint = files.get(str(PurePosixPath(manifest.path).parent / declared))
+            if entrypoint is None:
+                continue
+            if source == manifest:
+                candidates = chunk_source(entrypoint)
+                if candidates:
+                    yield next(
+                        (item for item in candidates if re.search(r"\bfn\s+main\s*\(", item.content)),
+                        candidates[0],
+                    )
+            elif source == entrypoint:
+                candidates = chunk_source(manifest, max_lines=6000, max_chars=6000)
+                if candidates:
+                    yield next((item for item in candidates if declared in item.content), candidates[0])
 
 
 def _fuse(*rankings: list[int]) -> list[int]:

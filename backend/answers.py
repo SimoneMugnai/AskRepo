@@ -23,9 +23,13 @@ answer="". Do not guess or infer absence from missing excerpts.
 Otherwise set abstain=false. List only the integer source_ids that directly support
 the answer. Include every file needed, such as both the caller and the type definition.
 For comparisons cite evidence from each project and explain the differences.
-Answer every requested part in concise complete sentences. Describe mechanisms
-instead of repeating section headings. Include requested types, defaults, failure
-behavior and exception names. Do not copy entire excerpts, repeat
+Answer every requested part in concise complete sentences. When asked what metadata
+or fields a function returns, enumerate the actual fields and cite their definition
+as well as the caller. For an entry point declaration and its behavior, cite both the
+manifest and the implementation. For ordered stages explain first, then second,
+following explicit workflow statements rather than treating topic headings as steps.
+Describe mechanisms instead of repeating section headings. Include requested types,
+defaults, failure behavior and exception names. Do not copy entire excerpts, repeat
 source IDs in the answer or include commit hashes unless asked."""
 
 _ANSWER_SCHEMA = {

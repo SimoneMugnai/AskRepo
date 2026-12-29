@@ -117,7 +117,7 @@ def main() -> None:
                 result = httpx.post(
                     f"{API_URL}/chat",
                     json={"question": question, "repositories": selected, "history": history},
-                    timeout=httpx.Timeout(180.0, connect=5.0),
+                    timeout=httpx.Timeout(600.0, connect=5.0),
                     trust_env=False,
                 )
                 result.raise_for_status()

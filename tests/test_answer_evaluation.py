@@ -14,6 +14,24 @@ SECOND = {"repository": "org/second", "commit_sha": "b" * 40}
 SOURCES = [{"repository": item["repository"], "path": "main.py"} for item in (FIRST, SECOND)]
 
 
+@pytest.mark.parametrize("name", ["portfolio.json", "portfolio-generalization.json"])
+def test_bundled_portfolio_fixture_loads_without_external_services(monkeypatch, name):
+    fixture_path = Path(__file__).resolve().parents[1] / "data/evaluation" / name
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    monkeypatch.setattr(chat, "index_summary", lambda _: {"repositories": fixture["snapshots"]})
+    called = []
+
+    def answer(question, **kwargs):
+        called.append(question)
+        return AnswerResult("No model needed for fixture validation.", True, ())
+
+    monkeypatch.setattr(chat, "answer_question", answer)
+    report = evaluate_answers.evaluate_answers(chat.ChatSettings(), fixture_path)
+    assert called == [item["question"] for item in fixture["questions"]]
+    assert report["summary"]["question_count"] == len(called)
+    assert report["snapshots"] == fixture["snapshots"]
+
+
 def _fixture(tmp_path, **fields):
     path = tmp_path / "fixture.json"
     path.write_text(json.dumps(fields), encoding="utf-8")

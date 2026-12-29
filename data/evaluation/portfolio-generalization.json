@@ -1,0 +1,84 @@
+{
+  "snapshots": [
+    {"repository": "SimoneMugnai/AskRepo", "commit_sha": "b5bb8b3234d000bc897956a8a0beac6f1c367289"},
+    {"repository": "SimoneMugnai/Covid-19-Clustering", "commit_sha": "7d89f7acfd0ebd66bc6ec6a6e46d2fd00c25468c"},
+    {"repository": "SimoneMugnai/Desk2Graph", "commit_sha": "c480aadb3cdab4a34e412c17ba95187a4909934a"},
+    {"repository": "SimoneMugnai/Effect-of-citizenship-on-relative-poverty-logistic-regression-", "commit_sha": "57244923cd14d89cd4aa5bfc9624567e644f50c3"},
+    {"repository": "SimoneMugnai/GSOC2024_Retirement_Analytics_Test", "commit_sha": "a15f0792b890fda9748026b59697ac019ecd9a58"},
+    {"repository": "SimoneMugnai/Thesis-Graph-Imputation", "commit_sha": "9a72af572aead6ea3973c37ea895d29fd162210b"},
+    {"repository": "SimoneMugnai/Trading_Engine", "commit_sha": "3322eaf713648b00077edb67021592477d3c127d"}
+  ],
+  "questions": [
+    {
+      "id": "g01", "category": "cross-file",
+      "question": "How do AskRepo and Desk2Graph configure their external service credentials?",
+      "decision": "answer",
+      "facts": ["AskRepo accepts a token or reads GITHUB_TOKEN and sets a Bearer header when present. Desk2Graph loads dotenv, reads NEO4J_PASSWORD and raises RuntimeError if it is missing."],
+      "sources": [
+        {"repository": "SimoneMugnai/AskRepo", "path": "backend/github/client.py"},
+        {"repository": "SimoneMugnai/Desk2Graph", "path": "main.py"}
+      ],
+      "repositories": ["SimoneMugnai/AskRepo", "SimoneMugnai/Desk2Graph"]
+    },
+    {
+      "id": "g02", "category": "cross-file",
+      "question": "What does each of the Trading_Engine and AskRepo executables print on its normal path?",
+      "decision": "answer",
+      "facts": ["Trading_Engine prints the debug representation of a Limit created with price 78.3. AskRepo prints each listed file path and the total file count."],
+      "sources": [
+        {"repository": "SimoneMugnai/Trading_Engine", "path": "main.rs"},
+        {"repository": "SimoneMugnai/AskRepo", "path": "main.py"}
+      ],
+      "repositories": ["SimoneMugnai/Trading_Engine", "SimoneMugnai/AskRepo"]
+    },
+    {
+      "id": "g03", "category": "cross-file",
+      "question": "Compare how Desk2Graph and Trading_Engine represent a file and an order respectively.",
+      "decision": "answer",
+      "facts": ["Desk2Graph stores File nodes with path, name, extension, size and modification time. Trading_Engine defines Order with size and bid_or_ask."],
+      "sources": [
+        {"repository": "SimoneMugnai/Desk2Graph", "path": "main.py"},
+        {"repository": "SimoneMugnai/Trading_Engine", "path": "main.rs"}
+      ],
+      "repositories": ["SimoneMugnai/Desk2Graph", "SimoneMugnai/Trading_Engine"]
+    },
+    {
+      "id": "g04", "category": "cross-file",
+      "question": "In AskRepo, how does a failed HTTP listing reach the CLI caller?",
+      "decision": "answer",
+      "facts": ["list_files catches httpx.HTTPError and raises GitHubClientError with the repository and ref. The CLI calls list_files without catching that exception."],
+      "sources": [
+        {"repository": "SimoneMugnai/AskRepo", "path": "backend/github/client.py"},
+        {"repository": "SimoneMugnai/AskRepo", "path": "main.py"}
+      ],
+      "repositories": ["SimoneMugnai/AskRepo"]
+    },
+    {
+      "id": "g05", "category": "cross-file",
+      "question": "How does the AskRepo test verify the CLI's underlying listing behavior without contacting GitHub?",
+      "decision": "answer",
+      "facts": ["The test injects an httpx.MockTransport client returning a tree and a blob, calls list_files, and checks that exactly one file is returned with the blob's path and SHA. The CLI uses list_files for its output."],
+      "sources": [
+        {"repository": "SimoneMugnai/AskRepo", "path": "tests/test_github_client.py"},
+        {"repository": "SimoneMugnai/AskRepo", "path": "main.py"}
+      ],
+      "repositories": ["SimoneMugnai/AskRepo"]
+    },
+    {
+      "id": "g06", "category": "behavior",
+      "question": "How does Trading_Engine turn a floating point price into the value held by a Limit, and what numeric scale does it use?",
+      "decision": "answer",
+      "facts": ["Limit::new calls Price::new. Price::new stores the integer portion and the fractional portion multiplied by 100000 as unsigned integers, with scalar 100000."],
+      "sources": [{"repository": "SimoneMugnai/Trading_Engine", "path": "main.rs"}],
+      "repositories": ["SimoneMugnai/Trading_Engine"]
+    },
+    {
+      "id": "g07", "category": "unanswerable",
+      "question": "What are the measured production request latencies of AskRepo's GitHub client and Desk2Graph's Neo4j writes?",
+      "decision": "abstain",
+      "facts": ["The indexed code does not establish measured production latency for either service."],
+      "sources": [],
+      "repositories": ["SimoneMugnai/AskRepo", "SimoneMugnai/Desk2Graph"]
+    }
+  ]
+}

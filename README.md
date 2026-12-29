@@ -34,6 +34,14 @@ selection clears the conversation. Expand a citation to see the exact excerpt
 and open it on GitHub. AskRepo can abstain when the available evidence does
 not support an answer.
 
+For detailed comparisons, name two or three projects and keep each selected.
+Each project is answered from its own evidence, and the labeled answers are
+joined without another model rewrite. If any side is unsupported, the comparison
+abstains. Comparisons make sequential local model calls and can take several
+minutes on a CPU. Python return-type definitions and explicit Cargo binary
+entrypoints are added to relevant context at the same indexed commit; unsupported
+languages and dynamic dependencies still rely on retrieval.
+
 ### Run with cached llama.cpp
 
 The portable launcher uses local model files and starts embedding and chat
